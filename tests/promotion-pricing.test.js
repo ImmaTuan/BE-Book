@@ -5,21 +5,59 @@ import { calculateOrderQuote } from '../src/promotion-pricing.js';
 function mockDb({
   books = [{ id: 1, category_id: 10, title: 'Book', price: 128000, stock_quantity: 20, is_active: 1, weight_grams: 300 }],
   productPromotions = [], coupons = [], couponBooks = [], couponCategories = [], usageRows = [],
+  editions = [], paidOrders = [], paidPurchases = [],
 } = {}) {
   return {
     async execute(sql, args = []) {
       if (sql.includes('FROM books WHERE id IN')) return [books.filter((book) => args.includes(book.id)), []];
+      if (sql.includes('FROM ebooks e WHERE')) return [editions.filter(edition => args.includes(edition.book_id)), []];
+      if (sql.includes('FROM orders o') && sql.includes('JOIN order_items i')) return [paidOrders, []];
+      if (sql.includes('FROM ebook_purchases')) return [sql.includes("status = 'paid'") ? paidPurchases : [], []];
       if (sql.includes('FROM product_promotion_books ppb')) return [productPromotions.filter((row) => args.includes(row.book_id)), []];
       if (sql.includes('SELECT p.*')) return [coupons, []];
       if (sql.includes('COUNT(*) AS used_count')) return [usageRows, []];
       if (sql.includes('FROM coupon_books')) return [couponBooks.filter((row) => args.includes(row.promotion_id)), []];
       if (sql.includes('FROM coupon_categories')) return [couponCategories.filter((row) => args.includes(row.promotion_id)), []];
+      if (sql.includes('FROM coupon_authors') || sql.includes('FROM coupon_publishers')
+          || sql.includes('FROM book_authors') || sql.includes('FROM book_publisher')) return [[], []];
       throw new Error(`Unexpected query: ${sql}`);
     },
   };
 }
 
 const bookItem = [{ book_id: 1, quantity: 2 }];
+
+const formatBook = { id: 1, category_id: 10, title: 'Book', price: 150000, stock_quantity: 2, is_active: 1, weight_grams: 300 };
+const formatEdition = { book_id: 1, published: 1, combo_enabled: 1, page_count: 10, use_default_ebook_price: 1 };
+const formatItem = (book_format, quantity = 1) => ({ book_id: 1, book_format, quantity });
+
+test('default and override prices are exact and ebook does not consume stock', async () => {
+  const sale = { book_id: 1, product_promotion_id: 1, quantity_limit: null, quantity_used: 0,
+    name: 'Print sale', discount_type: 'fixed', discount_value: 20000 };
+  const db = mockDb({ books: [formatBook], editions: [formatEdition], productPromotions: [sale] });
+  const quote = items => calculateOrderQuote({ items, db, userId: 7 });
+  const mixed = await quote([formatItem('paper'), formatItem('combo')]);
+  assert.equal(mixed.total_amount, 317500);
+  assert.deepEqual(mixed.items.map(item => [item.unit_price, item.shipping_unit_price]), [[130000, 130000], [187500, 150000]]);
+  await assert.rejects(quote([formatItem('paper', 2), formatItem('combo')]), /BOOK_STOCK_INSUFFICIENT/);
+  const noInventory = mockDb({
+    books: [{ ...formatBook, stock_quantity: 0 }],
+    editions: [{ ...formatEdition, use_default_ebook_price: 0, full_price: 72000 }],
+  });
+  const ebook = await calculateOrderQuote({ items: [formatItem('ebook')], db: noInventory, userId: 7 });
+  assert.equal(ebook.total_amount, 72000);
+  assert.equal(ebook.items[0].weight_grams, 0);
+  const custom = mockDb({ books: [formatBook], editions: [{ ...formatEdition, combo_price: 175000 }] });
+  assert.equal((await calculateOrderQuote({ items: [formatItem('combo')], db: custom, userId: 7 })).total_amount, 175000);
+});
+
+test('ownership from either payment path prevents duplicate combo but leaves print available', async () => {
+  for (const ownership of [{ paidOrders: [{ payment_status: 'paid' }] }, { paidPurchases: [{ owned: 1 }] }]) {
+    const db = mockDb({ books: [formatBook], editions: [formatEdition], ...ownership });
+    await assert.rejects(calculateOrderQuote({ items: [formatItem('combo')], userId: 7, db }), { status: 409 });
+    assert.equal((await calculateOrderQuote({ items: [formatItem('paper')], userId: 7, db })).total_amount, 150000);
+  }
+});
 
 test('direct promotion chooses the greatest actual saving and snapshots sale price', async () => {
   const db = mockDb({ productPromotions: [

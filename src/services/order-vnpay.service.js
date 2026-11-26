@@ -5,9 +5,13 @@ import { queryVnpayTransaction } from './vnpay.service.js';
 import { normalizeDeliveryDate } from '../delivery-estimate.js';
 import { getVnpayConfig } from '../config/vnpay.js';
 import { fail } from '../validation.js';
+import { demoEbookPaymentsEnabled } from '../book-formats.js';
 
 export async function prepareVnpayPayment(order, userId, ip) {
   getVnpayConfig();
+  if (order.items?.some(item => item.ebook_is_demo) && !demoEbookPaymentsEnabled()) {
+    fail('Ebook demo chỉ dùng với thanh toán thử nghiệm.', 409);
+  }
   if (order.payment_method !== 'vnpay' || order.status !== 'pending' || !['unpaid', 'failed'].includes(order.payment_status)) fail('Đơn hàng không thể thanh toán VNPAY', 409);
   const latest = await payments.latestVnpayPayment(order.id);
   if (latest?.status === 'pending') {
@@ -17,7 +21,7 @@ export async function prepareVnpayPayment(order, userId, ip) {
   }
   if (latest?.status === 'review') fail('Giao dịch cần được đối soát trước khi thanh toán lại', 409);
   let shippingFee = Number(order.shipping_fee || 0);
-  if (!latest) {
+  if (!latest && order.requires_shipping !== false) {
     if (!ghn.isGhnConfigured()) fail('Cần cấu hình GHN để xác định phí giao hàng trước khi thanh toán VNPAY', 503);
     const preview = await ghn.previewGhnShipment(order);
     shippingFee = preview.fee;

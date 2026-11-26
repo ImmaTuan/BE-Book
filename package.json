@@ -15,6 +15,9 @@
     "migrate:customer-features": "node scripts/migrate-customer-features.js",
     "expire:payments": "node scripts/expire-payments.js",
     "migrate:vnpay": "node scripts/migrate-vnpay.js",
+    "migrate:ebooks": "node scripts/migrate-ebooks.js",
+    "migrate:book-formats": "node scripts/migrate-book-formats.js",
+    "seed:demo-ebooks": "node scripts/seed-demo-ebooks.js",
     "migrate:payments": "node scripts/migrate-order-payment.js",
     "migrate:delivery": "node scripts/migrate-delivery.js",
     "seed:accounts": "node scripts/seed-accounts.js",
@@ -23,6 +26,7 @@
     "test:book-imports": "node --test tests/book-workbook.test.js tests/book-import-changes.test.js tests/category-resolver.test.js tests/category-resolver-http.test.js tests/book-identity.test.js tests/books.test.js tests/book-import.integration.test.js"
   },
   "dependencies": {
+    "@xmldom/xmldom": "^0.9.12",
     "bcryptjs": "^3.0.2",
     "cors": "^2.8.5",
     "dotenv": "^16.5.0",
@@ -32,7 +36,9 @@
     "jsonwebtoken": "^9.0.2",
     "multer": "^2.5.0",
     "mysql2": "^3.14.0",
-    "nodemailer": "^10.6.0"
+    "nodemailer": "^10.6.0",
+    "parse5": "^8.1.1",
+    "yauzl": "^3.4.0"
   },
   "overrides": {
     "exceljs": {

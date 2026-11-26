@@ -95,6 +95,10 @@ async function getGhnSenderAddress(setup) {
 }
 
 async function buildGhnPayload(order) {
+  const physicalItems = order.items.filter(item => item.book_format !== 'ebook');
+  if (!physicalItems.length) throw makeGhnError('Đơn chỉ có Ebook không cần vận đơn.', 409);
+  const unitValue = item => Number(item.shipping_unit_price ?? item.unit_price);
+  const goodsValue = Math.round(physicalItems.reduce((sum, item) => sum + unitValue(item) * item.quantity, 0));
   const codAmount = getCodAmount(order);
   const setup = getGhnConfig();
   if (!setup) throw makeGhnError('Cần cấu hình GHN_TOKEN và GHN_SHOP_ID trước', 503);
@@ -102,11 +106,11 @@ async function buildGhnPayload(order) {
   if (weight > 50000) throw makeGhnError('GHN chỉ nhận kiện hàng tối đa 50.000 gram', 400);
   const serviceTypeId = weight >= 20000 ? 5 : setup.serviceTypeId;
 
-  const items = order.items.map((item) => ({
+  const items = physicalItems.map((item) => ({
     name: item.book_title.slice(0, 512),
-    code: String(item.book_id),
+    code: item.book_format === 'combo' ? `${item.book_id}-combo` : String(item.book_id),
     quantity: item.quantity,
-    price: Math.round(Number(item.unit_price)),
+    price: Math.round(unitValue(item)),
     ...(serviceTypeId === 5 ? {
       length: setup.itemLength,
       width: setup.itemWidth,
@@ -132,10 +136,10 @@ async function buildGhnPayload(order) {
     service_type_id: serviceTypeId,
     payment_type_id: order.payment_method === 'vnpay' ? 1 : setup.paymentTypeId,
     required_note: setup.requiredNote,
-    content: order.items.map((item) => `${item.book_title} x${item.quantity}`).join(', ').slice(0, 2000),
+    content: physicalItems.map((item) => `${item.book_title} x${item.quantity}`).join(', ').slice(0, 2000),
     cod_amount: codAmount,
-    order_value: Math.round(Number(order.subtotal)),
-    insurance_value: Math.min(5000000, Math.round(Number(order.subtotal))),
+    order_value: goodsValue,
+    insurance_value: Math.min(5000000, goodsValue),
     items,
   };
 

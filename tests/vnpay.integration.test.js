@@ -12,6 +12,7 @@ import { updateOrderStatus, saveGhnShipment } from '../src/models/promotional-or
 test('VNPAY HTTP callbacks and payment persistence on MySQL, all test data rolled back', { skip: process.env.RUN_VNPAY_MYSQL_TEST !== '1' }, async (t) => {
   const originalFetch = globalThis.fetch;
   const oldEnv = { ...process.env };
+  process.env.SMTP_HOST = '';
   Object.assign(process.env, { VNP_LOCAL_RETURN_CONFIRM: 'false', VNP_TMN_CODE: 'TESTCODE', VNP_HASH_SECRET: 'test-secret-only', VNP_URL: 'https://sandbox.vnpayment.vn/paymentv2/vpcpay.html', VNP_RETURN_URL: 'http://localhost:3000/api/payments/vnpay/return', VNP_FRONTEND_URL: 'http://localhost:5173', JWT_SECRET: 'vnpay-test-secret-at-least-32-characters' });
   const db = await pool.getConnection();
   await db.beginTransaction();
@@ -53,7 +54,7 @@ test('VNPAY HTTP callbacks and payment persistence on MySQL, all test data rolle
 
   await t.test('freezes 95500 total including shipping and reuses a pending session', async () => {
     assert.equal(attempt.amount, 95500);
-    assert.equal((await state(orderId)).cod_amount, 0);
+    assert.equal(Number((await state(orderId)).cod_amount), 0);
     assert.equal((await createVnpayPayment(orderId, owner.id, 99999, '127.0.0.1')).reference, attempt.reference);
     await assert.rejects(createVnpayPayment(orderId, -1, 1, '127.0.0.1'), error => error.status === 404);
   });
@@ -92,9 +93,9 @@ test('VNPAY HTTP callbacks and payment persistence on MySQL, all test data rolle
   await t.test('shipping paid VNPAY preserves the already charged total and fee', async () => {
     await saveGhnShipment(orderId, { orderCode: 'VNPTEST' + orderId, status: 'ready_to_pick', fee: 90000, paymentTypeId: 1, shopId: 235503, serviceTypeId: 2, length: 20, width: 15, height: 10, expectedDeliveryTime: null });
     const order = await state(orderId);
-    assert.equal(order.total_amount, 95500);
-    assert.equal(order.shipping_fee, 82500);
-    assert.equal(order.cod_amount, 0);
+    assert.equal(Number(order.total_amount), 95500);
+    assert.equal(Number(order.shipping_fee), 82500);
+    assert.equal(Number(order.cod_amount), 0);
   });
 
   await t.test('failed payment can retry with a new reference, late success after cancellation needs refund review', async () => {
@@ -173,6 +174,41 @@ test('VNPAY HTTP callbacks and payment persistence on MySQL, all test data rolle
     assert.equal(result.data.payment_status, 'paid');
     assert.equal(result.data.ghn_order_code, null);
     assert.equal(Number(result.data.cod_amount), 0);
+  });
+
+  await t.test('ebook-only checkout needs no delivery, grants full access on signed IPN, and blocks duplicate bundle', async () => {
+    const [[category]] = await db.execute('SELECT id FROM categories ORDER BY id LIMIT 1');
+    const [book] = await db.execute(
+      'INSERT INTO books(category_id,title,price,stock_quantity,weight_grams,is_active) VALUES(?,?,200000000,2,300,1)',
+      [category.id, 'FORMAT-' + randomBytes(7).toString('hex')],
+    );
+    await db.execute(
+      'INSERT INTO ebooks(book_id,full_price,page_price,published,combo_enabled) VALUES(?,16777217,0,1,1)', [book.insertId],
+    );
+    await db.execute('INSERT INTO ebook_pages(book_id,page_number,content) VALUES(?,1,?)', [book.insertId, 'Test ebook']);
+    const token = jwt.sign({}, process.env.JWT_SECRET, { subject: String(owner.id), expiresIn: '5m', issuer: 'book-backend', audience: 'book-app' });
+    const post = (path, body) => originalFetch(baseUrl + '/api' + path, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token },
+      body: JSON.stringify(body),
+    });
+    const item = book_format => ({ book_id: book.insertId, quantity: 1, book_format });
+    const created = await post('/orders', { payment_method: 'vnpay', items: [item('ebook')] });
+    const result = await created.json();
+    assert.equal(created.status, 201);
+    assert.equal(result.data.requires_shipping, false);
+    assert.equal(result.data.shipping_fee, 0);
+    assert.equal(result.data.total_amount, 16777217);
+    const payment = await latestVnpayPayment(result.data.id);
+    assert.equal((await (await requestCallback('/api/payments/vnpay/ipn', callback(payment))).json()).RspCode, '00');
+    const read = await originalFetch(baseUrl + '/api/my/ebooks/' + book.insertId + '/read/1', {
+      method: 'PUT', headers: { Authorization: 'Bearer ' + token },
+    });
+    assert.equal(read.status, 200);
+    assert.equal((await read.json()).data.content, 'Test ebook');
+    assert.equal((await post('/orders/quote', { items: [item('combo')] })).status, 409);
+    assert.equal((await post('/orders/quote', { items: [item('paper')] })).status, 200);
+    const [[inventory]] = await db.execute('SELECT stock_quantity FROM books WHERE id=?', [book.insertId]);
+    assert.equal(inventory.stock_quantity, 2);
   });
 
   await t.test('explicit local sandbox mode validates signed Return, marks paid once and no longer depends on QueryDR', async () => {

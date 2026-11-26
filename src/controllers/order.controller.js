@@ -9,6 +9,7 @@ import * as orders from '../models/promotional-order.model.js';
 import * as ghn from '../services/ghn.service.js';
 import { fail, id, pagination } from '../validation.js';
 import { sendOrderConfirmation } from '../services/email.service.js';
+import { includesEbook, needsShipping, normalizeBookFormat } from '../book-formats.js';
 
 async function sendOrderEmail(order, email) {
   if (!email) return false;
@@ -34,19 +35,23 @@ const orderFields = [
   'payment_method',
 ];
 
-function validateCreateOrder(body, requireGhnAddress) {
+function validateCreateOrder(body, requireGhnAddress, user) {
   if (!body || typeof body !== 'object' || Array.isArray(body)) fail('Body phải là JSON object');
   if (Object.keys(body).some((key) => !orderFields.includes(key))) {
     fail('Đơn hàng chỉ nhận thông tin người nhận, địa chỉ giao hàng, items, order_promotion_code và payment_method');
   }
 
+  const items = validateOrderItems(body.items);
+  const ships = needsShipping(items);
+  requireGhnAddress = requireGhnAddress && ships;
   const paymentMethod = validatePaymentMethod(body.payment_method);
-  const recipientName = typeof body.recipient_name === 'string' ? body.recipient_name.trim() : '';
+  if (includesEbook(items) && paymentMethod !== 'vnpay') fail('Đơn có Ebook hoặc Combo cần thanh toán qua VNPAY.');
+  const recipientName = !ships ? user.full_name : typeof body.recipient_name === 'string' ? body.recipient_name.trim() : '';
   const recipientPhone = typeof body.recipient_phone === 'string' ? body.recipient_phone.trim() : '';
   const shippingAddress = typeof body.shipping_address === 'string' ? body.shipping_address.trim() : '';
   if (!recipientName || recipientName.length > 255) fail('recipient_name là bắt buộc, tối đa 255 ký tự');
-  if (!/^\+?[0-9().\s-]{7,20}$/.test(recipientPhone)) fail('recipient_phone không hợp lệ');
-  if (!shippingAddress || shippingAddress.length > 1024) fail('shipping_address là bắt buộc, tối đa 1024 ký tự');
+  if ((ships && !/^\+?[0-9().\s-]{7,20}$/.test(recipientPhone)) || recipientPhone.length > 20) fail('recipient_phone không hợp lệ');
+  if ((ships && !shippingAddress) || shippingAddress.length > 1024) fail('shipping_address là bắt buộc, tối đa 1024 ký tự');
   const wardName = typeof body.to_ward_name === 'string' ? body.to_ward_name.trim() : '';
   const provinceName = typeof body.to_province_name === 'string' ? body.to_province_name.trim() : '';
   const isNewAddress = body.is_new_to_address ?? true;
@@ -64,25 +69,6 @@ function validateCreateOrder(body, requireGhnAddress) {
   if (requireGhnAddress && !isNewAddress && (!districtName || districtName.length > 255)) {
     fail('to_district_name là bắt buộc khi dùng địa chỉ hành chính cũ');
   }
-  if (!Array.isArray(body.items) || body.items.length < 1 || body.items.length > 50) {
-    fail('items phải có từ 1 đến 50 sản phẩm');
-  }
-
-  const seenBookIds = new Set();
-  const items = body.items.map((item) => {
-    if (!item || typeof item !== 'object' || Array.isArray(item)
-      || Object.keys(item).some((key) => !['book_id', 'quantity'].includes(key))) {
-      fail('Mỗi sản phẩm chỉ nhận book_id và quantity');
-    }
-    const bookId = id(item.book_id);
-    if (seenBookIds.has(bookId)) fail('Không gửi trùng book_id trong cùng đơn hàng');
-    seenBookIds.add(bookId);
-    if (!Number.isInteger(item.quantity) || item.quantity < 1 || item.quantity > 99) {
-      fail('quantity phải là số nguyên từ 1 đến 99');
-    }
-    return { book_id: bookId, quantity: item.quantity };
-  });
-
   return {
     payment_method: paymentMethod,
     recipient_name: recipientName,
@@ -97,26 +83,32 @@ function validateCreateOrder(body, requireGhnAddress) {
   };
 }
 
+function validateOrderItems(items) {
+  if (!Array.isArray(items) || items.length < 1 || items.length > 50) {
+    fail('items must contain 1 to 50 books');
+  }
+  const seen = new Set();
+  return items.map((item) => {
+    if (!item || typeof item !== 'object' || Array.isArray(item)
+      || Object.keys(item).some((key) => !['book_id', 'quantity', 'book_format'].includes(key))) {
+      fail('Each item only accepts book_id, quantity and book_format');
+    }
+    const bookId = id(item.book_id);
+    const format = normalizeBookFormat(item.book_format);
+    const key = `${bookId}:${format}`;
+    if (seen.has(key)) fail('Không gửi trùng phiên bản trong cùng đơn hàng.');
+    seen.add(key);
+    if (!Number.isInteger(item.quantity) || item.quantity < 1 || item.quantity > 99) fail('quantity must be an integer from 1 to 99');
+    return { book_id: bookId, quantity: item.quantity, book_format: format };
+  });
+}
+
 function validateQuoteBody(body) {
   if (!body || typeof body !== 'object' || Array.isArray(body)
     || Object.keys(body).some((key) => !['items', 'order_promotion_code'].includes(key))) {
     fail('Quote body only accepts items and order_promotion_code');
   }
-  if (!Array.isArray(body.items) || body.items.length < 1 || body.items.length > 50) {
-    fail('items must contain 1 to 50 books');
-  }
-  const seen = new Set();
-  const items = body.items.map((item) => {
-    if (!item || typeof item !== 'object' || Array.isArray(item)
-      || Object.keys(item).some((key) => !['book_id', 'quantity'].includes(key))) {
-      fail('Each item only accepts book_id and quantity');
-    }
-    const bookId = id(item.book_id);
-    if (seen.has(bookId)) fail('Duplicate book_id is not allowed');
-    seen.add(bookId);
-    if (!Number.isInteger(item.quantity) || item.quantity < 1 || item.quantity > 99) fail('quantity must be an integer from 1 to 99');
-    return { book_id: bookId, quantity: item.quantity };
-  });
+  const items = validateOrderItems(body.items);
   const code = body.order_promotion_code == null || body.order_promotion_code === ''
     ? null : String(body.order_promotion_code).trim();
   if (code && code.length > 50) fail('order_promotion_code is too long');
@@ -130,10 +122,10 @@ function validateStatus(status) {
 
 export async function createOwnOrder(req, res) {
   const ghnEnabled = ghn.isGhnConfigured();
-  const input = validateCreateOrder(req.body, ghnEnabled);
+  const input = validateCreateOrder(req.body, ghnEnabled, req.user);
   if (input.payment_method === 'vnpay') {
     getVnpayConfig();
-    if (!ghnEnabled) fail('Cần cấu hình GHN để xác định phí giao hàng trước khi thanh toán VNPAY', 503);
+    if (needsShipping(input.items) && !ghnEnabled) fail('Cần cấu hình GHN để xác định phí giao hàng trước khi thanh toán VNPAY', 503);
   }
   let order = await orders.createOrder(req.user.id, input);
   if (input.payment_method === 'vnpay') {
@@ -145,14 +137,13 @@ export async function createOwnOrder(req, res) {
     const emailSent = await sendOrderEmail(order, req.user.email);
     return res.status(201).json({ message: 'Đã tạo đơn chờ thanh toán VNPAY', data: order, payment, email_sent: emailSent, ...(paymentError ? { payment_error: paymentError } : {}) });
   }
-  // console.log('New order created', { order_id: order.id, user_id: req.user.id, ghn_enabled: ghnEnabled });
   if (ghnEnabled) {
     try {
       const shipment = await ghn.createGhnShipment(order);
       order = await orders.saveGhnShipment(order.id, shipment);
     } catch (error) {
       await orders.updateGhnStatus(order.id, 'create_failed');
-      console.log('Failed to create GHN shipment for order', order.id, error);
+      console.warn('GHN shipment creation failed', { orderId: order.id, status: error.status });
       order = await orders.findOrder(order.id);
       order.shipping_error = error.message;
     }
@@ -244,6 +235,7 @@ export async function changeOrderStatus(req, res) {
 export async function createShipment(req, res) {
   const order = await orders.findOrder(id(req.params.id));
   if (!order) fail('Không tìm thấy đơn hàng', 404);
+  if (!order.requires_shipping) fail('Đơn chỉ có Ebook không cần vận đơn.', 409);
   if (['cancelled', 'delivered'].includes(order.status)) fail('Đơn hàng đã kết thúc, không thể tạo vận đơn', 409);
   if (!ghn.isGhnConfigured()) fail('Cần cấu hình GHN_TOKEN và GHN_SHOP_ID trước', 503);
   if (order.ghn_order_code) fail('Đơn hàng đã có mã vận đơn GHN', 409);

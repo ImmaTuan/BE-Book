@@ -5,6 +5,7 @@ import { randomBytes } from 'node:crypto';
 import { pool } from '../config/db.js';
 import { fail } from '../validation.js';
 import { calculateOrderQuote } from '../promotion-pricing.js';
+import { includesEbook, needsShipping } from '../book-formats.js';
 
 const ORDER_STATUSES = ['pending', 'confirmed', 'processing', 'shipped', 'delivered', 'cancelled'];
 const allowedNextStatuses = {
@@ -19,13 +20,20 @@ const allowedNextStatuses = {
 function mapOrderRows(order, items, promotions = []) {
   return {
     ...order,
+    subtotal: Number(order.subtotal),
+    shipping_fee: Number(order.shipping_fee),
+    total_amount: Number(order.total_amount),
+    discount_amount: Number(order.discount_amount),
+    cod_amount: Number(order.cod_amount),
+    insurance_value: Number(order.insurance_value ?? 0),
     ghn_expected_delivery_at: normalizeDeliveryDate(order.ghn_expected_delivery_at),
     ghn_delivery_checked_at: normalizeDeliveryDate(order.ghn_delivery_checked_at),
     processing_started_at: normalizeDeliveryDate(order.processing_started_at),
     paid_at: normalizeDeliveryDate(order.paid_at),
     payment_expires_at: normalizeDeliveryDate(order.payment_expires_at),
     expired_at: normalizeDeliveryDate(order.expired_at),
-    items, promotion_usages: promotions,
+    items, requires_shipping: order.ghn_status !== 'not_required' && (!items.length || needsShipping(items)),
+    promotion_usages: promotions,
   };
 }
 
@@ -37,11 +45,12 @@ async function findOrderItems(orderIds, db = pool) {
             COALESCE(oi.original_unit_price, oi.unit_price) AS original_unit_price,
             COALESCE(oi.direct_discount_amount, 0) AS direct_discount_amount,
             oi.product_promotion_id, COALESCE(oi.order_discount_amount, 0) AS order_discount_amount,
-            oi.quantity, COALESCE(oi.weight_grams, b.weight_grams, 1) AS weight_grams
+            oi.quantity, oi.book_format, COALESCE(oi.ebook_is_demo, 0) AS ebook_is_demo, oi.shipping_unit_price,
+            COALESCE(oi.weight_grams, b.weight_grams, 1) AS weight_grams
      FROM order_items oi LEFT JOIN books b ON b.id = oi.book_id
      WHERE oi.order_id IN (${placeholders}) ORDER BY oi.id`, orderIds,
   );
-  return rows;
+  return rows.map(row => ({ ...row, unit_price: Number(row.unit_price) }));
 }
 
 async function findPromotionUsages(orderIds, db = pool) {
@@ -71,6 +80,9 @@ export async function createOrder(userId, input) {
       strictPromotion: true,
     });
     const totalWeight = quote.items.reduce((sum, item) => sum + item.weight_grams * item.quantity, 0);
+    const ships = needsShipping(quote.items);
+    if (includesEbook(quote.items) && paymentMethod !== 'vnpay') fail('Đơn có Ebook hoặc Combo cần thanh toán qua VNPAY.');
+    if (!ships && quote.total_amount < 5000) fail('Đơn Ebook cần đạt tối thiểu 5.000 đ sau giảm giá để thanh toán VNPAY.');
 
     for (const item of quote.items) {
       if (!item.product_promotion_id) continue;
@@ -106,15 +118,20 @@ export async function createOrder(userId, input) {
     if (paymentMethod === 'vnpay') {
       await connection.execute("UPDATE orders SET payment_expires_at=DATE_ADD(NOW(),INTERVAL 17 MINUTE) WHERE id=?", [created.insertId]);
     }
+    if (!ships) {
+      await connection.execute("UPDATE orders SET ghn_status = 'not_required' WHERE id = ?", [created.insertId]);
+    }
     for (const item of quote.items) {
       await connection.execute(
         `INSERT INTO order_items (order_id, book_id, book_title, unit_price, original_unit_price,
-          direct_discount_amount, product_promotion_id, order_discount_amount, quantity, weight_grams)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          direct_discount_amount, product_promotion_id, order_discount_amount, quantity, weight_grams,
+          book_format, ebook_is_demo, shipping_unit_price)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [created.insertId, item.book_id, item.book_title, item.unit_price, item.original_unit_price,
           item.direct_discount_amount, item.product_promotion_id, item.order_discount_amount,
-          item.quantity, item.weight_grams],
+          item.quantity, item.weight_grams, item.book_format, item.ebook_is_demo, item.shipping_unit_price],
       );
+      if (item.book_format === 'ebook') continue;
       const [stock] = await connection.execute(
         'UPDATE books SET stock_quantity = stock_quantity - ? WHERE id = ? AND stock_quantity >= ?',
         [item.quantity, item.book_id, item.quantity],
@@ -300,8 +317,11 @@ export async function updateOrderStatus(orderId, nextStatus, { actorId=null, sou
     }
     if (nextStatus === 'cancelled') {
       await connection.execute(
-        `UPDATE books b JOIN order_items oi ON oi.book_id = b.id
-         SET b.stock_quantity = b.stock_quantity + oi.quantity WHERE oi.order_id = ?`, [orderId],
+        `UPDATE books b JOIN (
+           SELECT book_id, SUM(quantity) AS quantity FROM order_items
+           WHERE order_id = ? AND book_format <> 'ebook' GROUP BY book_id
+         ) restored ON restored.book_id = b.id
+         SET b.stock_quantity = b.stock_quantity + restored.quantity`, [orderId],
       );
       await connection.execute(
         `UPDATE product_promotion_books ppb

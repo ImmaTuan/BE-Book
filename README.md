@@ -197,6 +197,22 @@ Tiền thu hộ `cod_amount` là tiền sách sau giảm giá. `GHN_PAYMENT_TYPE
 Migration gán COD cho đơn cũ, nhận diện đơn đã giao/đã hủy từ trạng thái hiện có; đơn đã giao cũ không có thời điểm thu tiền xác thực nên `paid_at` để NULL. Chạy lại migration không đổi trạng thái đã có.
 
 
+### Sách điện tử
+
+Chạy `npm run migrate:ebooks` trước khi dùng chức năng. Bản điện tử gắn với một đầu sách trong danh mục. Trong trang Sản phẩm của admin, chọn **Quản lý sách điện tử** để lưu giá và cấu hình mở bán. Giá cả cuốn phải thấp hơn giá sách in. Các phiên bản có Ebook chỉ xuất hiện với khách khi đã có trang đọc trong hệ thống.
+
+Chạy tiếp `npm run migrate:book-formats` để thêm cấu hình định giá và cột phiên bản cho từng dòng đơn. Đơn đã có được giữ nguyên giá và nhận phiên bản sách giấy. Trong **Quản lý sách điện tử**, chọn **Dùng giá gợi ý** để giá Ebook bằng một nửa giá sách giấy, hoặc nhập giá riêng. Hai nút mở bán Ebook và Combo được lưu độc lập. Nếu để trống giá Combo, hệ thống dùng giá sách giấy cộng một nửa giá Ebook hiện tại. Sách giấy và Combo cùng trừ một kho. Ưu đãi trực tiếp áp dụng cho sách giấy; mã giảm giá đơn tiếp tục áp dụng theo phạm vi cấu hình hiện có.
+
+Khách chọn phiên bản trong chi tiết sách rồi thêm vào giỏ. Đơn có Ebook hoặc Combo dùng VNPAY. Đơn chỉ có Ebook không cần địa chỉ hay GHN. Trong đơn hỗn hợp, chỉ các dòng có sách giấy được gửi sang GHN. Khi VNPAY xác nhận, Ebook được mở trong tủ sách.
+
+Ebook chỉ bán theo cuốn. Các giao dịch mua lẻ trước đây vẫn được đối soát qua VNPAY và khách giữ quyền đọc các trang đã mua.
+
+Sau khi lưu thiết lập Ebook, admin có thể nhập hoặc chỉnh nội dung từng trang, hoặc tải một file `.epub` dạng văn bản (tối đa 16 MB) trong **Quản lý sách điện tử**. Trình nhập dùng thứ tự đọc trong gói EPUB, giữ văn bản và ngắt đoạn rồi chia thành trang cho trình đọc hiện tại. Trình đọc không lưu định dạng, hình minh họa hay số trang gốc của EPUB. Nội dung mã hóa không được nhập. Khi đã có nội dung, admin cần xác nhận thay thế. Backend từ chối bản thay thế nếu bản đó làm mất trang đã mua theo phạm vi hoặc dấu trang hiện có.
+
+Với MySQL local và VNPAY sandbox, chạy `npm run seed:demo-ebooks` sau các migration trên để thêm 10 trang giả lập cho từng sách trong lô Books to Scrape ban đầu. Lệnh đối chiếu bản SQL ở commit `e1e6709`, giữ nguyên sách thêm sau, nội dung đã có và cấu hình mở bán. Ebook demo được gắn nhãn và chỉ có thể mua qua VNPAY sandbox.
+
+Khách mở **Tủ sách điện tử** để đọc. Máy chủ chỉ trả nội dung nếu tài khoản đã mua quyền đọc trang đó, và lưu trang vừa mở để khách đọc tiếp trên thiết bị khác. Tạm ngừng bán không thu hồi quyền đọc đã mua.
+
 ### Tích hợp VNPAY sandbox tại local
 
 Chạy `npm run migrate:vnpay` để tạo bảng lưu các lần thanh toán (chạy lại an toàn). Backend hỗ trợ các biến hiện có `vnp_TmnCode`, `vnp_HashSecret`, `vnp_Url`. Không đưa secret vào frontend hoặc commit .env. Cấu hình local:

@@ -64,9 +64,9 @@ test("data in columns without headers is reported instead of discarded",async()=
 });
 
 test("plain numeric fields and safe URLs are enforced",()=>{
-  const base={title:"Title",category:"Science",price:0,quantity:1,weight_grams:100};
-  assert.equal(normalizeImportRow(base,"books").price,0);
-  for(const patch of [{price:""},{price:"85.000"},{weight_grams:0},{cover_url:"javascript:alert(1)"},{publication_year:10000}]){
+  const base={title:"Title",category:"Science",price:1000,quantity:1,weight_grams:100};
+  assert.equal(normalizeImportRow(base,"books").price,1000);
+  for(const patch of [{price:0},{price:""},{price:"85.000"},{weight_grams:0},{cover_url:"javascript:alert(1)"},{publication_year:10000}]){
     assert.throws(()=>normalizeImportRow({...base,...patch},"books"));
   }
 });

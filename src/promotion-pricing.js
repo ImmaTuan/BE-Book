@@ -1,5 +1,6 @@
 import { pool } from './config/db.js';
 import { fail } from './validation.js';
+import { checkDigitalOrder, comboOnSale, comboPrice, ebookOnSale, ebookPrice, normalizeBookFormat } from './book-formats.js';
 
 const toMinor = (value) => Math.round((Number(value) || 0) * 100);
 const fromMinor = (value) => Math.max(0, value) / 100;
@@ -145,46 +146,92 @@ function couponAmount(promotion, base) {
 export async function calculateOrderQuote({ items, userId, orderCode = null, db = pool, lock = false, strictPromotion = false }) {
   if (!Array.isArray(items) || !items.length || items.length > 50) fail('items must contain 1 to 50 books');
   const quantities = new Map();
+  const paperQuantities = new Map();
+  const formats = new Set();
+  const digital = new Set();
   for (const item of items) {
     if (!Number.isInteger(item.book_id) || item.book_id < 1 || !Number.isInteger(item.quantity) || item.quantity < 1 || item.quantity > 99) {
       fail('Each item requires a valid book_id and quantity from 1 to 99');
     }
-    if (quantities.has(item.book_id)) fail('Duplicate book_id is not allowed');
-    quantities.set(item.book_id, item.quantity);
+    const format = normalizeBookFormat(item.book_format);
+    const key = `${item.book_id}:${format}`;
+    if (formats.has(key)) fail('Không gửi trùng phiên bản trong cùng đơn hàng.');
+    formats.add(key);
+    if (format !== 'paper') {
+      if (digital.has(item.book_id)) fail('Hãy chọn Ebook hoặc Combo cho cùng một đầu sách.');
+      digital.add(item.book_id);
+    }
+    if (format === 'ebook' && item.quantity !== 1) fail('Mỗi Ebook chỉ mua một bản cho tài khoản.');
+    const physicalCount = format === 'ebook' ? 0 : item.quantity;
+    quantities.set(item.book_id, (quantities.get(item.book_id) ?? 0) + physicalCount);
+    if (format === 'paper') paperQuantities.set(item.book_id, item.quantity);
   }
   const sortedItems = [...items].sort((a, b) => a.book_id - b.book_id);
+  const ids = [...quantities.keys()];
   const [books] = await db.execute(
     `SELECT id, category_id, title, price, stock_quantity, is_active, weight_grams
-     FROM books WHERE id IN (${sortedItems.map(() => '?').join(',')}) ORDER BY id${lock ? ' FOR UPDATE' : ''}`,
-    sortedItems.map((item) => item.book_id),
+     FROM books WHERE id IN (${ids.map(() => '?').join(',')}) ORDER BY id${lock ? ' FOR UPDATE' : ''}`,
+    ids,
   );
-  if (books.length !== items.length) fail('BOOK_UNAVAILABLE');
+  if (books.length !== ids.length) fail('BOOK_UNAVAILABLE');
   for (const book of books) {
     if (!book.is_active) fail('BOOK_UNAVAILABLE');
     if (book.stock_quantity < quantities.get(book.id)) fail(`BOOK_STOCK_INSUFFICIENT:${book.id}`, 409);
   }
-  const pricedBooks = await priceBooks(books, quantities, db, { lock });
-  const byId = new Map(pricedBooks.map((book) => [book.id, book]));
-  const lines = sortedItems.map(({ book_id, quantity }) => {
+  const editions = new Map();
+  if (digital.size) {
+    const [rows] = await db.execute(
+      `SELECT e.*, EXISTS (SELECT 1 FROM ebook_pages p WHERE p.book_id = e.book_id) AS page_count
+       FROM ebooks e WHERE e.book_id IN (${[...digital].map(() => '?').join(',')})
+       ORDER BY e.book_id${lock ? ' FOR UPDATE' : ''}`, [...digital],
+    );
+    for (const row of rows) editions.set(row.book_id, row);
+    if (userId) {
+      for (const { book_id, book_format } of sortedItems) {
+        if (!book_format || book_format === 'paper') continue;
+        await checkDigitalOrder(db, userId, book_id, book_format);
+        const [[purchase]] = await db.execute(
+          `SELECT status FROM ebook_purchases WHERE user_id = ? AND book_id = ?
+           AND status IN ('pending','review') LIMIT 1`,
+          [userId, book_id],
+        );
+        if (purchase) fail('Hãy kiểm tra giao dịch đang chờ trong Tủ sách điện tử trước khi đặt hàng.', 409);
+      }
+    }
+  }
+  const pricedBooks = await priceBooks(books.filter(book => paperQuantities.has(book.id)), paperQuantities, db, { lock });
+  const discounted = new Map(pricedBooks.map(book => [book.id, book]));
+  const byId = new Map(books.map(book => [book.id, book]));
+  const lines = sortedItems.map(({ book_id, quantity, book_format = 'paper' }) => {
     const book = byId.get(book_id);
+    const paper = discounted.get(book_id);
+    const edition = editions.get(book_id);
+    if ((book_format === 'ebook' && !ebookOnSale(book, edition))
+        || (book_format === 'combo' && !comboOnSale(book, edition))) fail('Phiên bản sách hiện chưa mở bán.', 409);
+    const price = book_format === 'paper' ? paper.unit_price
+      : book_format === 'ebook' ? ebookPrice(book.price, edition) : comboPrice(book.price, edition);
+    const paperSale = book_format === 'paper' ? paper : null;
     return {
       book_id,
+      book_format,
       book_title: book.title,
       category_id: book.category_id,
       quantity,
-      original_unit_price: book.original_unit_price,
-      unit_price: book.unit_price,
-      direct_discount_amount: book.direct_discount_amount * quantity,
-      product_promotion_id: book.product_promotion_id,
-      product_promotion: book.product_promotion,
-      line_subtotal: roundMoney(book.unit_price * quantity),
-      flash_sale_quantity: book.flash_sale_quantity,
-      weight_grams: book.weight_grams,
+      original_unit_price: paperSale?.original_unit_price ?? price,
+      unit_price: price,
+      direct_discount_amount: (paperSale?.direct_discount_amount ?? 0) * quantity,
+      product_promotion_id: paperSale?.product_promotion_id ?? null,
+      product_promotion: paperSale?.product_promotion ?? null,
+      line_subtotal: roundMoney(price * quantity),
+      flash_sale_quantity: paperSale?.flash_sale_quantity ?? null,
+      weight_grams: book_format === 'ebook' ? 0 : book.weight_grams,
+      shipping_unit_price: book_format === 'ebook' ? 0 : Math.min(price, Number(book.price)),
+      ebook_is_demo: book_format !== 'paper' && Boolean(edition?.is_demo),
     };
   });
   const subtotal = roundMoney(lines.reduce((sum, line) => sum + line.line_subtotal, 0));
   const directDiscountAmount = roundMoney(lines.reduce((sum, line) => sum + line.direct_discount_amount, 0));
-  if (!Number.isSafeInteger(toMinor(subtotal))) fail('ORDER_TOTAL_TOO_LARGE', 400);
+  if (!Number.isSafeInteger(toMinor(subtotal)) || subtotal >= 10 ** 13) fail('ORDER_TOTAL_TOO_LARGE', 400);
   const [promotions] = await db.execute(
     `SELECT p.*, (p.start_at <= UTC_TIMESTAMP() AND p.end_at > UTC_TIMESTAMP()) AS is_current,
             (p.start_at <= UTC_TIMESTAMP()) AS has_started
@@ -248,7 +295,9 @@ export async function calculateOrderQuote({ items, userId, orderCode = null, db 
     selectedEligibleLines.forEach((line, index) => {
       const allocatedMinor = index === selectedEligibleLines.length - 1
         ? toMinor(remaining)
-        : Math.min(toMinor(remaining), Math.floor(toMinor(orderDiscountAmount) * toMinor(line.line_subtotal) / toMinor(eligibleBase)));
+        : Math.min(toMinor(remaining), Number(
+          BigInt(toMinor(orderDiscountAmount)) * BigInt(toMinor(line.line_subtotal)) / BigInt(toMinor(eligibleBase)),
+        ));
       const allocated = fromMinor(allocatedMinor);
       line.order_discount_amount = allocated;
       remaining -= allocated;

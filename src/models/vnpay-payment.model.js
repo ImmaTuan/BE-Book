@@ -74,6 +74,9 @@ export async function settleVnpayPayment(params) {
     if (success) {
       const status = order.status === 'cancelled' || ['paid', 'refund_required'].includes(order.payment_status) ? 'refund_required' : 'paid';
       await db.execute("UPDATE orders SET payment_status = ?, paid_at = COALESCE(paid_at, NOW()), cod_amount = 0 WHERE id = ?", [status, order.id]);
+      if (status === 'paid' && order.ghn_status === 'not_required') {
+        await db.execute("UPDATE orders SET status = 'delivered' WHERE id = ?", [order.id]);
+      }
     } else if (!['paid', 'refund_required'].includes(order.payment_status) && order.status !== 'cancelled') {
       await db.execute('UPDATE orders SET payment_status = ? WHERE id = ?', [review ? 'review_required' : 'failed', order.id]);
     }

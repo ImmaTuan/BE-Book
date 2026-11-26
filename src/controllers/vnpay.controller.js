@@ -4,6 +4,7 @@ import { findVnpayPayment, settleVnpayPayment } from '../models/vnpay-payment.mo
 import { paymentIp, verifyVnpayCallback } from '../services/vnpay.service.js';
 import { prepareVnpayPayment, checkVnpayOrder } from '../services/order-vnpay.service.js';
 import { fail, id } from '../validation.js';
+import { findPurchase, isEbookReference, settleEbookPurchase } from '../models/ebook.model.js';
 
 async function ownOrder(req) {
   if (req.body && Object.keys(req.body).length) fail('API thanh toán không nhận số tiền hoặc thông tin thanh toán từ client');
@@ -27,6 +28,7 @@ export async function ipn(req, res) {
   try {
     const params = verifyVnpayCallback(req.query);
     if (!params) return res.json({ RspCode: '97', Message: 'Invalid signature' });
+    if (isEbookReference(params.vnp_TxnRef)) return res.json(await settleEbookPurchase(params));
     return res.json(await settleVnpayPayment(params));
   } catch {
     // VNPAY retries 99 responses. Do not expose secrets, SQL or raw callbacks.
@@ -39,6 +41,16 @@ export async function paymentReturn(req, res) {
   const destination = new URL(config.frontendUrl);
   destination.searchParams.set('payment', 'vnpay');
   const params = verifyVnpayCallback(req.query, config);
+  if (params && isEbookReference(params.vnp_TxnRef)) {
+    destination.searchParams.set('payment', 'ebook');
+    const purchase = await findPurchase(params.vnp_TxnRef);
+    if (purchase) {
+      if (config.confirmSandboxReturn) await settleEbookPurchase(params);
+      destination.searchParams.set('ebook_id', String(purchase.book_id));
+      destination.searchParams.set('reference', purchase.reference);
+    }
+    return res.redirect(303, destination.toString());
+  }
   const attempt = params ? await findVnpayPayment(params.vnp_TxnRef) : null;
   // Production uses IPN/QueryDR. Local sandbox can explicitly accept VNPAY's
   // signed return receipt because its QueryDR endpoint may return error 99 and

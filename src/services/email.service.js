@@ -62,15 +62,18 @@ export async function sendRegistrationOtp({ email, fullName, otp }) {
 
 export async function sendOrderConfirmation({ email, order }) {
   const rows = Array.isArray(order.items) ? order.items : [];
-  const itemLines = rows.map((item) => `${item.book_title} × ${item.quantity}: ${money(Number(item.unit_price) * Number(item.quantity))}`);
-  const itemHtml = rows.map((item) => `<tr><td style="padding:8px;border-bottom:1px solid #eee">${escapeHtml(item.book_title)} × ${Number(item.quantity) || 0}</td><td style="padding:8px;border-bottom:1px solid #eee;text-align:right">${money(Number(item.unit_price) * Number(item.quantity))}</td></tr>`).join('');
+  const formats = { ebook: 'Ebook', combo: 'Combo sách giấy + Ebook' };
+  const title = item => formats[item.book_format] ? `${item.book_title} · ${formats[item.book_format]}` : item.book_title;
+  const itemLines = rows.map((item) => `${title(item)} × ${item.quantity}: ${money(Number(item.unit_price) * Number(item.quantity))}`);
+  const itemHtml = rows.map((item) => `<tr><td style="padding:8px;border-bottom:1px solid #eee">${escapeHtml(title(item))} × ${Number(item.quantity) || 0}</td><td style="padding:8px;border-bottom:1px solid #eee;text-align:right">${money(Number(item.unit_price) * Number(item.quantity))}</td></tr>`).join('');
   const paymentMethod = order.payment_method === 'vnpay' ? 'VNPAY' : 'Thanh toán khi nhận hàng (COD)';
   const paymentStatus = order.payment_method === 'vnpay' && order.payment_status !== 'paid'
     ? 'Đang chờ thanh toán. Bạn có thể tiếp tục thanh toán trong mục Đơn hàng của tôi.'
     : order.payment_method === 'vnpay' ? 'Đã thanh toán qua VNPAY.' : 'Thanh toán khi nhận hàng.';
-  const shippingFee = order.ghn_status === 'not_configured' || order.ghn_status === 'create_failed'
-    || (!order.ghn_order_code && Number(order.shipping_fee) === 0)
-    ? 'Cửa hàng sẽ xác nhận phí giao hàng.' : money(order.shipping_fee);
+  const ships = order.requires_shipping !== false;
+  const shippingPending = order.ghn_status === 'not_configured' || order.ghn_status === 'create_failed'
+    || (!order.ghn_order_code && Number(order.shipping_fee) === 0);
+  const shippingFee = ships && shippingPending ? 'Cửa hàng sẽ xác nhận phí giao hàng.' : money(order.shipping_fee);
   const subject = `Mộc xác nhận đơn hàng ${order.order_code}`;
   const text = [
     `Xin chào ${order.recipient_name},`,
@@ -79,15 +82,14 @@ export async function sendOrderConfirmation({ email, order }) {
     '', `Phí giao hàng: ${shippingFee}`,
     `Tổng thanh toán: ${money(order.total_amount)}`,
     `Phương thức: ${paymentMethod}. ${paymentStatus}`,
-    `Người nhận: ${order.recipient_name} · ${order.recipient_phone}`,
-    `Địa chỉ: ${order.shipping_address}`,
+    ...(ships ? [`Người nhận: ${order.recipient_name} · ${order.recipient_phone}`, `Địa chỉ: ${order.shipping_address}`] : []),
     '', 'Cảm ơn bạn đã mua sách tại Mộc.',
   ].join('\n');
   await send({
     to: email,
     subject,
     text,
-    html: `<div style="font-family:Arial,sans-serif;max-width:640px;margin:auto;color:#302b36"><p>Nhà sách Mộc</p><h2>Đơn hàng đã được ghi nhận</h2><p>Xin chào ${escapeHtml(order.recipient_name)}, đơn hàng <b>${escapeHtml(order.order_code)}</b> đã được tạo.</p><table style="width:100%;border-collapse:collapse"><tbody>${itemHtml}</tbody></table><p>Phí giao hàng: <b>${escapeHtml(shippingFee)}</b></p><p>Tổng thanh toán: <b style="color:#704bc0">${money(order.total_amount)}</b></p><p>Thanh toán: ${escapeHtml(paymentMethod)}. ${escapeHtml(paymentStatus)}</p><p>Người nhận: ${escapeHtml(order.recipient_name)} · ${escapeHtml(order.recipient_phone)}<br>Địa chỉ: ${escapeHtml(order.shipping_address)}</p><p>Cảm ơn bạn đã mua sách tại Mộc.</p></div>`,
+    html: `<div style="font-family:Arial,sans-serif;max-width:640px;margin:auto;color:#302b36"><p>Nhà sách Mộc</p><h2>Đơn hàng đã được ghi nhận</h2><p>Xin chào ${escapeHtml(order.recipient_name)}, đơn hàng <b>${escapeHtml(order.order_code)}</b> đã được tạo.</p><table style="width:100%;border-collapse:collapse"><tbody>${itemHtml}</tbody></table><p>Phí giao hàng: <b>${escapeHtml(shippingFee)}</b></p><p>Tổng thanh toán: <b style="color:#704bc0">${money(order.total_amount)}</b></p><p>Thanh toán: ${escapeHtml(paymentMethod)}. ${escapeHtml(paymentStatus)}</p>${ships ? `<p>Người nhận: ${escapeHtml(order.recipient_name)} · ${escapeHtml(order.recipient_phone)}<br>Địa chỉ: ${escapeHtml(order.shipping_address)}</p>` : ''}<p>Cảm ơn bạn đã mua sách tại Mộc.</p></div>`,
   });
 }
 
