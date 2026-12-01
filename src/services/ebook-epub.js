@@ -79,15 +79,27 @@ const paragraphs = new Set(['address', 'article', 'aside', 'blockquote', 'dd', '
   'figure', 'footer', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'header', 'li', 'main', 'p', 'pre', 'section', 'table', 'tr']);
 const omitted = new Set(['script', 'style', 'template', 'svg', 'nav', 'noscript', 'audio', 'video', 'iframe', 'object']);
 
-function extractChapterText(markup) {
+function extractChapterSections(markup) {
   const html = parse(markup).childNodes.find(node => node.tagName === 'html');
   const body = html?.childNodes.find(node => node.tagName === 'body');
   const stack = body ? [body] : [];
   const output = [];
+  const sections = [];
+  function finishSection() {
+    const text = output.join('').replace(/[^\S\n]+/g, ' ').replace(/ *\n */g, '\n')
+      .replace(/\n{3,}/g, '\n\n').trim();
+    if (text) sections.push(text);
+    output.length = 0;
+  }
   while (stack.length) {
     const node = stack.pop();
     if (typeof node === 'string') { output.push(node); continue; }
     if (node.nodeName === '#text') { output.push(node.value.replace(/\s+/g, ' ')); continue; }
+    const explicitPageBreak = node.attrs?.some(({ name, value }) =>
+      (name === 'epub:type' && value.split(/\s+/).includes('pagebreak'))
+      || (name === 'role' && value.split(/\s+/).includes('doc-pagebreak')),
+    );
+    if (explicitPageBreak) { finishSection(); continue; }
     if (omitted.has(node.tagName) || node.attrs?.some(attr => attr.name === 'hidden')) continue;
     if (node.tagName === 'br' || node.tagName === 'hr') { output.push('\n'); continue; }
     const block = paragraphs.has(node.tagName);
@@ -97,7 +109,8 @@ function extractChapterText(markup) {
     const children = node.childNodes ?? [];
     for (let index = children.length - 1; index >= 0; index--) stack.push(children[index]);
   }
-  return output.join('').replace(/[^\S\n]+/g, ' ').replace(/ *\n */g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+  finishSection();
+  return sections;
 }
 
 function appendChapterPages(pages, text) {
@@ -170,7 +183,7 @@ export async function readEpubPages(bytes) {
       const path = archivePath(posix.dirname(packagePath), href);
       if (encrypted.has(path)) fail('File EPUB có nội dung được mã hóa.');
       const markup = await readText(zip, entries, path, budget);
-      appendChapterPages(pages, extractChapterText(markup));
+      for (const section of extractChapterSections(markup)) appendChapterPages(pages, section);
     }
     if (!pages.length) fail('File EPUB không có nội dung văn bản để nhập.');
     return pages;

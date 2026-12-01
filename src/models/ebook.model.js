@@ -231,13 +231,16 @@ export async function importAdminEbook(bookId, pages, { replace, expectedPageCou
 
     if (pages.length < Number(current.total)) {
       const [[bookmark]] = await db.execute(
-        'SELECT 1 FROM ebook_progress WHERE book_id = ? AND page_number > ? LIMIT 1', [bookId, pages.length],
+        'SELECT MAX(page_number) AS last_page FROM ebook_progress WHERE book_id = ?', [bookId],
       );
       const [[access]] = await db.execute(
-        `SELECT 1 FROM ebook_purchases WHERE book_id = ? AND last_page > ?
-         AND status IN ('pending','paid','review') LIMIT 1`, [bookId, pages.length],
+        `SELECT MAX(last_page) AS last_page FROM ebook_purchases WHERE book_id = ?
+         AND status IN ('pending','paid','review')`, [bookId],
       );
-      if (bookmark || access) fail('Bản EPUB có ít trang hơn phạm vi đã mua hoặc trang đang được đánh dấu.', 409);
+      const requiredPages = Math.max(Number(bookmark.last_page), Number(access.last_page));
+      if (pages.length < requiredPages) {
+        fail(`File EPUB tạo được ${pages.length} trang. Cần ít nhất ${requiredPages} trang để giữ dấu trang và quyền đọc đã có.`, 409);
+      }
     }
 
     for (let offset = 0; offset < pages.length; offset += 40) {

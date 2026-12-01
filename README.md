@@ -197,6 +197,14 @@ Tiền thu hộ `cod_amount` là tiền sách sau giảm giá. `GHN_PAYMENT_TYPE
 Migration gán COD cho đơn cũ, nhận diện đơn đã giao/đã hủy từ trạng thái hiện có; đơn đã giao cũ không có thời điểm thu tiền xác thực nên `paid_at` để NULL. Chạy lại migration không đổi trạng thái đã có.
 
 
+### Đổi trả sách
+
+Chạy `npm run migrate:order-returns` sau các migration đơn hàng, định dạng sách và thông báo. Khách mở **Đơn hàng của tôi → Đổi trả sách** để gửi yêu cầu theo từng dòng sách và đính kèm một ảnh JPG, PNG hoặc WebP tối đa 2 MB. Đơn phải đã giao và đã thanh toán. Hạn gửi là 15 ngày từ sự kiện giao hàng đầu tiên. Với đơn cũ thiếu sự kiện giao hàng, hệ thống để cửa hàng duyệt thủ công.
+
+Admin mở **Đơn hàng → Yêu cầu đổi trả** để duyệt và nhập hướng dẫn gửi sách, hoặc từ chối kèm lý do. Khách có thể lưu mã vận đơn gửi trả. Admin xác nhận đã nhận sách, tùy chọn nhập kho sách còn bán được, rồi lưu mã hoàn tiền hoặc mã vận đơn gửi sách đổi.
+
+Tiền hoàn chỉ tính cho sách giấy, dựa trên giá đã mua và phần mã giảm giá được phân bổ vào dòng sách. Hệ thống làm tròn xuống theo đồng và giữ nguyên tiền giao hàng cùng quyền đọc Ebook. Combo hỗ trợ đổi bản in. Tiền hoàn và vận đơn đổi trả được xử lý bên ngoài web rồi ghi nhận vào yêu cầu.
+
 ### Sách điện tử
 
 Chạy `npm run migrate:ebooks` trước khi dùng chức năng. Bản điện tử gắn với một đầu sách trong danh mục. Trong trang Sản phẩm của admin, chọn **Quản lý sách điện tử** để lưu giá và cấu hình mở bán. Giá cả cuốn phải thấp hơn giá sách in. Các phiên bản có Ebook chỉ xuất hiện với khách khi đã có trang đọc trong hệ thống.

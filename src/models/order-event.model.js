@@ -7,6 +7,7 @@ const titles = {
  payment_review:'Thanh toán cần đối soát', payment_expired:'Đơn hàng hết hạn thanh toán',
  expiry_review:'Chờ đối soát thanh toán', shipment_created:'Đã tạo vận đơn',
  shipping_status:'Cập nhật vận chuyển',
+ return_requested:'Đã gửi yêu cầu đổi trả', return_status:'Yêu cầu đổi trả được cập nhật',
 };
 export async function recordOrderEvent(db, order, { type, from=null, to=null, actorId=null, source='system', detail=null, key=null, notify=true }) {
  const [event] = await db.execute(
