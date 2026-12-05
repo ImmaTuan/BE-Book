@@ -17,7 +17,7 @@ function hashRefreshToken(token) {
 }
 
 function createAccessToken(user) {
-  return jwt.sign({}, secret(), {
+  return jwt.sign({ ver: Number(user.auth_version ?? 0) }, secret(), {
     subject: String(user.id),
     algorithm: 'HS256',
     expiresIn: accessTokenExpiresIn,
@@ -31,7 +31,7 @@ function createRefreshToken() {
 }
 
 function tokenResponse(user, refreshToken) {
-  const accessToken = createAccessToken({ id: user.id ?? user.user_id });
+  const accessToken = createAccessToken(user);
   return {
     access_token: accessToken,
     token: accessToken,
@@ -211,11 +211,12 @@ export async function login(req, res) {
 
   const refreshToken = createRefreshToken();
   const expiresAt = new Date(Date.now() + refreshTokenExpiresIn * 1000);
-  await pool.execute(
+  const [createdSession] = await pool.execute(
     `INSERT INTO user_login (user_id, refresh_token_hash, expires_at, user_agent, ip_address)
-     VALUES (?, ?, ?, ?, ?)`,
-    [user.id, hashRefreshToken(refreshToken), expiresAt, req.get('user-agent') || null, req.ip || null],
+     SELECT id, ?, ?, ?, ? FROM users WHERE id = ? AND is_active = 1 AND auth_version = ?`,
+    [hashRefreshToken(refreshToken), expiresAt, req.get('user-agent') || null, req.ip || null, user.id, user.auth_version],
   );
+  if (!createdSession.affectedRows) fail('Email hoặc mật khẩu không đúng', 401);
 
   res.json({
     message: 'Đăng nhập thành công',
@@ -231,21 +232,22 @@ export async function refresh(req, res) {
 
   const connection = await pool.getConnection();
   try {
+    const tokenHash = hashRefreshToken(refreshToken);
     await connection.beginTransaction();
-    const [rows] = await connection.execute(
-      `SELECT l.id AS login_id, l.user_id, u.full_name, u.email, u.role, u.is_active
-       FROM user_login AS l
-       JOIN users AS u ON u.id = l.user_id
-       WHERE l.refresh_token_hash = ?
-         AND l.revoked_at IS NULL
-         AND l.expires_at > CURRENT_TIMESTAMP
-       FOR UPDATE`,
-      [hashRefreshToken(refreshToken)],
+    const [[owner]] = await connection.execute(
+      'SELECT user_id FROM user_login WHERE refresh_token_hash = ?', [tokenHash],
     );
-    const session = rows[0];
-    if (!session || !session.is_active) {
-      fail('Refresh token không hợp lệ hoặc đã hết hạn', 401);
-    }
+    if (!owner) fail('Refresh token không hợp lệ hoặc đã hết hạn', 401);
+    // Take locks in the same order as password reset.
+    const [[user]] = await connection.execute(
+      'SELECT id, full_name, email, role, is_active, auth_version FROM users WHERE id = ? FOR UPDATE', [owner.user_id],
+    );
+    if (!user?.is_active) fail('Refresh token không hợp lệ hoặc đã hết hạn', 401);
+    const [[session]] = await connection.execute(
+      `SELECT id FROM user_login WHERE user_id = ? AND refresh_token_hash = ?
+       AND revoked_at IS NULL AND expires_at > CURRENT_TIMESTAMP FOR UPDATE`, [user.id, tokenHash],
+    );
+    if (!session) fail('Refresh token không hợp lệ hoặc đã hết hạn', 401);
 
     const nextRefreshToken = createRefreshToken();
     const expiresAt = new Date(Date.now() + refreshTokenExpiresIn * 1000);
@@ -253,13 +255,13 @@ export async function refresh(req, res) {
       `UPDATE user_login
        SET refresh_token_hash = ?, expires_at = ?, last_used_at = CURRENT_TIMESTAMP
        WHERE id = ?`,
-      [hashRefreshToken(nextRefreshToken), expiresAt, session.login_id],
+      [hashRefreshToken(nextRefreshToken), expiresAt, session.id],
     );
     await connection.commit();
 
     res.json({
       message: 'Làm mới token thành công',
-      data: tokenResponse(session, nextRefreshToken),
+      data: tokenResponse(user, nextRefreshToken),
     });
   } catch (error) {
     await connection.rollback();

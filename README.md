@@ -418,6 +418,8 @@ Ngày không tồn tại, tuần 53 không hợp lệ và giờ ngoài 00–23 t
 
 ### Xác minh email và email đơn hàng
 
+Để dùng **Quên mật khẩu**, chạy `npm run migrate:password-reset` trước khi khởi động phiên bản backend mới. Chức năng dùng cùng cấu hình SMTP với email đăng ký. Mã OTP có hiệu lực 10 phút, dùng một lần. Đổi mật khẩu thành công sẽ kết thúc các phiên đăng nhập cũ.
+
 Đăng ký khách hàng có hai bước: `POST /api/auth/register` nhận `full_name`, `email`, `password` và gửi mã OTP 6 chữ số; `POST /api/auth/register/verify` nhận `email`, `otp` và chỉ tạo tài khoản sau khi mã hợp lệ. Có thể gửi lại bằng `POST /api/auth/register/resend` với `email`. Mã hết hạn sau 10 phút, giới hạn 5 lần nhập sai và tối thiểu 60 giây giữa hai lần gửi. Đăng nhập khách hàng và admin không yêu cầu OTP.
 
 Chạy một lần `database/add_registration_otp.sql` trên database `cua_hang_sach`. Cấu hình SMTP trong file `.env` của BE-Book:

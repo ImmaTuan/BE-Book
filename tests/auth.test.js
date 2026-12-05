@@ -9,8 +9,8 @@ test('admin login, customer 403, missing/expired token 401 and immediate role re
  const hash=await bcrypt.hash('Test123456!',4);let active=1,adminRole='admin';
  pool.execute=async(sql,args=[])=>{
   if(sql==='SELECT * FROM users WHERE email = ?')return [[args[0]==='admin@test.local'?{id:1,full_name:'Admin',email:args[0],password_hash:hash,role:adminRole,is_active:active}:args[0]==='user@test.local'?{id:2,full_name:'User',email:args[0],password_hash:hash,role:'customer',is_active:1}:undefined].filter(Boolean),[]];
-  if(sql.includes('FROM users WHERE id = ?'))return [[{id:args[0],full_name:'Account',role:args[0]===1?adminRole:'customer',is_active:args[0]===1?active:1}],[]];
   if(sql.startsWith('INSERT INTO user_login'))return [{insertId:1,affectedRows:1},[]];
+  if(sql.includes('FROM users WHERE id = ?'))return [[{id:args[0],full_name:'Account',role:args[0]===1?adminRole:'customer',is_active:args[0]===1?active:1}],[]];
   if(sql.startsWith('SELECT COUNT(*)'))return [[{total:0}],[]];
   if(sql.includes('FROM books'))return [[],[]];
   throw Error('Unexpected SQL: '+sql);

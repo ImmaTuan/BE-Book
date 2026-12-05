@@ -21,6 +21,7 @@
     "migrate:payments": "node scripts/migrate-order-payment.js",
     "migrate:delivery": "node scripts/migrate-delivery.js",
     "migrate:order-returns": "node scripts/migrate-order-returns.js",
+    "migrate:password-reset": "node scripts/migrate-password-reset.js",
     "seed:accounts": "node scripts/seed-accounts.js",
     "seed:publishers": "node scripts/seed-publishers.js",
     "migrate:book-imports": "node scripts/migrate-book-imports.js",

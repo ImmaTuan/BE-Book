@@ -15,7 +15,7 @@ test('HTTP book CRUD, missing category, pagination and FK deletion errors',async
   if(sql.startsWith('SELECT bp.book_id'))return [[],[]];
   if(sql.startsWith('DELETE FROM book_authors'))return [{affectedRows:0},[]];
   if(sql.startsWith('DELETE FROM book_publisher'))return [{affectedRows:0},[]];
-  if(/^SELECT id,\s*full_name,\s*email,\s*role,\s*is_active FROM users/.test(sql))return [[{id:1,role:'admin',is_active:1}],[]];
+  if(/^SELECT id,\s*full_name,\s*email,\s*role,\s*is_active, auth_version FROM users/.test(sql))return [[{id:1,role:'admin',is_active:1}],[]];
   if(sql==='SELECT 1')return [[{ok:1}],[]];
   if(sql.startsWith('SELECT id FROM categories WHERE'))return [args[0]===1?[{id:1}]:[],[]];
   if(sql.startsWith('SELECT id, name FROM categories'))return [[{id:1,name:'Demo'}],[]];

@@ -13,7 +13,7 @@ test("promotion active endpoints require admin, validate input and only change a
   };
   let writes=0,snapshot;
   const execute=async(sql,args=[])=>{
-    if(/^SELECT id,\s*full_name,\s*email,\s*role,\s*is_active FROM users/.test(sql))
+    if(/^SELECT id,\s*full_name,\s*email,\s*role,\s*is_active, auth_version FROM users/.test(sql))
       return [[{id:Number(args[0]),role:Number(args[0])===1?"admin":"customer",is_active:1}],[]];
     if(sql==="SELECT id FROM product_promotions WHERE id = ? FOR UPDATE")
       return [Number(args[0])===1?[{id:1}]:[],[]];

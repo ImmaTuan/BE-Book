@@ -26,7 +26,7 @@ export async function authenticate(req, res, next) {
   }
 
   const [rows] = await pool.execute(
-    'SELECT id, full_name, email, role, is_active FROM users WHERE id = ?',
+    'SELECT id, full_name, email, role, is_active, auth_version FROM users WHERE id = ?',
     [Number(payload.sub)],
   );
   const user = rows[0];
@@ -34,11 +34,15 @@ export async function authenticate(req, res, next) {
   if (!user || !user.is_active) {
     return res.status(401).json({ message: 'Tài khoản không tồn tại hoặc đã bị khóa' });
   }
+  if ((payload.ver ?? 0) !== Number(user.auth_version ?? 0)) {
+    return res.status(401).json({ message: 'Phiên đăng nhập đã hết hạn. Hãy đăng nhập lại.' });
+  }
   if (!ALLOWED_ROLES.has(user.role)) {
     return res.status(403).json({ message: 'Role tài khoản không hợp lệ' });
   }
 
-  req.user = user;
+  const { auth_version, ...publicUser } = user;
+  req.user = publicUser;
   return next();
 }
 

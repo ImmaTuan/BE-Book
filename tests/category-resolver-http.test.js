@@ -11,7 +11,7 @@ test("admin category resolution validates batches, preserves order and never wri
   let categoryReads = 0;
   pool.getConnection = async () => { throw Error("Resolver must not open a write transaction"); };
   pool.execute = async (sql, args = []) => {
-    if (/^SELECT id,\s*full_name,\s*email,\s*role,\s*is_active FROM users/.test(sql)) {
+    if (/^SELECT id,\s*full_name,\s*email,\s*role,\s*is_active, auth_version FROM users/.test(sql)) {
       return [[{ id: Number(args[0]), role: Number(args[0]) === 1 ? "admin" : "customer", is_active: 1 }], []];
     }
     if (sql === "SELECT id,name FROM categories ORDER BY name") {

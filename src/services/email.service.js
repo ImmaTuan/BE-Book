@@ -60,6 +60,16 @@ export async function sendRegistrationOtp({ email, fullName, otp }) {
   });
 }
 
+export async function sendPasswordResetOtp({ email, otp }) {
+  const instruction = 'Mã có hiệu lực trong 10 phút. Nếu bạn không yêu cầu đặt lại mật khẩu, hãy bỏ qua email này.';
+  await send({
+    to: email,
+    subject: 'Mã đặt lại mật khẩu Nhà sách Mộc',
+    text: `Mã đặt lại mật khẩu của bạn là ${otp}. ${instruction}`,
+    html: `<div style="font-family:Arial,sans-serif;max-width:560px;margin:auto;color:#302b36"><p>Nhà sách Mộc</p><h2>Đặt lại mật khẩu</h2><p>Nhập mã sau trên trang Nhà sách Mộc:</p><p style="font-size:30px;font-weight:700;letter-spacing:8px;color:#704bc0">${otp}</p><p>${instruction}</p></div>`,
+  });
+}
+
 export async function sendOrderConfirmation({ email, order }) {
   const rows = Array.isArray(order.items) ? order.items : [];
   const formats = { ebook: 'Ebook', combo: 'Combo sách giấy + Ebook' };

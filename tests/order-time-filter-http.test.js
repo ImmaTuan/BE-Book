@@ -12,7 +12,7 @@ test("admin order time filters apply to count/list, combine with status and pres
   const queries=[];
   pool.getConnection=async()=>{throw Error("Read-only test must not open write connections");};
   pool.execute=async(sql,args=[])=>{
-    if(/^SELECT id,\s*full_name,\s*email,\s*role,\s*is_active FROM users/.test(sql))
+    if(/^SELECT id,\s*full_name,\s*email,\s*role,\s*is_active, auth_version FROM users/.test(sql))
       return [[{id:1,role:Number(args[0])===1?"admin":"customer",is_active:1}],[]];
     if(sql.startsWith("SELECT oi.")||sql.startsWith("SELECT order_id, promotion_id"))return [[],[]];
     if(sql.includes("FROM orders")){
