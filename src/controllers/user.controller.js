@@ -205,6 +205,18 @@ export async function getCustomerProfile(req, res) {
   res.json({ data: { profile: await readCustomerProfile(userId) } });
 }
 
+export async function getCustomerProfileByEmail(req, res) {
+  const email = typeof req.query.email === 'string' ? req.query.email.trim().toLowerCase() : '';
+  if (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) fail('Email không hợp lệ');
+
+  const [[user]] = await pool.execute(
+    "SELECT id, email FROM users WHERE email = ? AND role = 'customer' LIMIT 1",
+    [email],
+  );
+  if (!user) fail('Không tìm thấy khách hàng với email này.', 404);
+  res.json({ data: { email: user.email, profile: await readCustomerProfile(user.id) } });
+}
+
 export async function getOwnProfile(req, res) {
   res.json({ data: { profile: await readCustomerProfile(req.user.id) } });
 }
