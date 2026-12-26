@@ -5,6 +5,39 @@ import { paidOrders } from '../order-payment.js';
 const paidDate = 'COALESCE(o.paid_at, o.created_at)';
 const normalize = row => Object.fromEntries(Object.entries(row).map(([key, value]) => [key, Number(value || 0)]));
 
+async function customerStats(db, range) {
+  // Group after summing quantities per order so multiple titles never multiply the payment.
+  const [rows] = await db.execute(
+    `WITH purchases AS (
+       SELECT o.user_id, IF(o.user_id IS NULL, o.recipient_phone, NULL) AS guest_phone,
+              o.guest_email, o.total_amount, ${paidDate} AS purchased_at,
+              (SELECT SUM(i.quantity) FROM order_items i WHERE i.order_id = o.id) AS units,
+              ROW_NUMBER() OVER (
+                PARTITION BY o.user_id, IF(o.user_id IS NULL, o.recipient_phone, NULL)
+                ORDER BY (o.guest_email IS NULL), ${paidDate} DESC, o.id DESC
+              ) AS contact_rank
+       FROM orders o WHERE ${paidOrders} AND ${paidDate} >= ? AND ${paidDate} < ?
+     ), buyers AS (
+       SELECT user_id, guest_phone, MAX(CASE WHEN contact_rank = 1 THEN guest_email END) AS guest_email,
+              COUNT(*) AS orders, SUM(units) AS units, SUM(total_amount) AS spent,
+              DATE_FORMAT(MAX(purchased_at), '%Y-%m-%d %H:%i:%s') AS last_purchase
+       FROM purchases GROUP BY user_id, guest_phone
+     )
+     SELECT b.user_id, COALESCE(NULLIF(p.full_name, ''), u.full_name) AS name,
+            COALESCE(b.guest_phone, NULLIF(p.phone, ''), u.phone) AS phone,
+            IF(b.user_id IS NULL, b.guest_email, u.email) AS email,
+            b.orders, b.units, b.spent, b.last_purchase
+     FROM buyers b LEFT JOIN users u ON u.id = b.user_id
+     LEFT JOIN profiles p ON p.user_id = b.user_id
+     ORDER BY b.orders DESC, b.spent DESC, b.last_purchase DESC, b.user_id, b.guest_phone`,
+    [range.from, range.toExclusive],
+  );
+  return rows.map(row => ({
+    ...row, orders: Number(row.orders), units: Number(row.units), spent: Number(row.spent),
+    last_purchase: row.last_purchase.replace(' ', 'T') + '+07:00',
+  }));
+}
+
 export async function getDashboard(range) {
   const db = await pool.getConnection();
   try {
@@ -58,6 +91,7 @@ export async function getDashboard(range) {
        ORDER BY ${paidDate} DESC, o.id DESC LIMIT 5`,
       [range.from, range.toExclusive],
     );
+    const customers = await customerStats(db, range);
     await db.commit();
     const series = dashboardSeries(daily, range);
     const summary = normalize({ orders: 0, units: 0, gross_revenue: 0, shipping_fee: 0, net_revenue: 0, legacy_paid_orders: 0 });
@@ -65,7 +99,7 @@ export async function getDashboard(range) {
     for (const key of Object.keys(summary)) summary[key] = Math.round(summary[key] * 100) / 100;
     return {
       range: { period: range.period, from: range.from, to: range.to },
-      inventory: normalize(inventory), summary, lifetime: normalize(lifetime), series,
+      inventory: normalize(inventory), summary, lifetime: normalize(lifetime), series, customers,
       order_statuses: statuses.map(row => ({ status: row.status, count: Number(row.count) })),
       top_products: topProducts.map(row => ({ ...row, units: Number(row.units), orders: Number(row.orders) })),
       recent_payments: recentPayments.map(row => ({ ...row, total_amount: Number(row.total_amount), shipping_fee: Number(row.shipping_fee), paid_at: row.paid_date.replace(' ', 'T') + '+07:00' })),

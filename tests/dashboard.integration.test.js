@@ -38,6 +38,7 @@ test('dashboard MySQL revenue, shipping, dates and admin authorization (all fixt
       "INSERT INTO order_items (order_id, book_id, book_title, unit_price, original_unit_price, quantity, weight_grams) VALUES (?, ?, 'Dashboard book', 10000, 10000, ?, 300)",
       [row.insertId, book.id, quantity],
     );
+    return row.insertId;
   };
   await insert({ total: 95500, fee: 82500, quantity: 2, created: '2097-12-31 23:59:59' });
   await insert({ total: 150000, fee: 20000, quantity: 3, paid: '2098-02-10 13:00:00', status: 'delivered' });
@@ -74,4 +75,23 @@ test('dashboard MySQL revenue, shipping, dates and admin authorization (all fixt
   assert.equal(result.headers.get('cache-control'), 'no-store');
   assert.equal((await result.json()).data.summary.net_revenue, 213000);
   assert.equal((await get(admin.id, 'period=bad')).status, 400);
+  assert.equal(data.customers.length, 1);
+  const buyer = data.customers[0];
+  assert.equal(buyer.user_id, customer.id);
+  assert.equal(buyer.orders, 4);
+  assert.equal(buyer.units, 7);
+  assert.equal(buyer.spent, 355500);
+  assert.equal(buyer.last_purchase, '2098-02-10T13:00:00+07:00');
+
+  for (const phone of ['0900000000', '0900000000', '0911111111']) {
+    const id = await insert({ total: 50000, fee: 10000 });
+    await db.execute("UPDATE orders SET user_id=NULL, recipient_phone=? WHERE id=?", [phone, id]);
+  }
+  const mixed = await getDashboard(range);
+  assert.equal(mixed.customers.length, 3);
+  assert.deepEqual(mixed.customers[0], buyer);
+  assert.equal(mixed.customers[1].phone, '0900000000');
+  assert.equal(mixed.customers[1].user_id, null);
+  assert.equal(mixed.customers[1].orders, 2);
+  assert.equal(mixed.customers.reduce((sum, c) => sum + c.spent, 0), mixed.summary.gross_revenue);
 });
