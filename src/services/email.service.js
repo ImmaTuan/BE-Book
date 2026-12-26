@@ -78,7 +78,7 @@ export async function sendOrderConfirmation({ email, order }) {
   const itemHtml = rows.map((item) => `<tr><td style="padding:8px;border-bottom:1px solid #eee">${escapeHtml(title(item))} × ${Number(item.quantity) || 0}</td><td style="padding:8px;border-bottom:1px solid #eee;text-align:right">${money(Number(item.unit_price) * Number(item.quantity))}</td></tr>`).join('');
   const paymentMethod = order.payment_method === 'vnpay' ? 'VNPAY' : 'Thanh toán khi nhận hàng (COD)';
   const paymentStatus = order.payment_method === 'vnpay' && order.payment_status !== 'paid'
-    ? 'Đang chờ thanh toán. Bạn có thể tiếp tục thanh toán trong mục Đơn hàng của tôi.'
+    ? order.user_id === null ? 'Đang chờ thanh toán qua VNPAY.' : 'Đang chờ thanh toán. Bạn có thể tiếp tục thanh toán trong mục Đơn hàng của tôi.'
     : order.payment_method === 'vnpay' ? 'Đã thanh toán qua VNPAY.' : 'Thanh toán khi nhận hàng.';
   const ships = order.requires_shipping !== false;
   const shippingPending = order.ghn_status === 'not_configured' || order.ghn_status === 'create_failed'

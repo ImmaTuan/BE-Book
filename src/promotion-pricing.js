@@ -232,7 +232,7 @@ export async function calculateOrderQuote({ items, userId, orderCode = null, db 
   const subtotal = roundMoney(lines.reduce((sum, line) => sum + line.line_subtotal, 0));
   const directDiscountAmount = roundMoney(lines.reduce((sum, line) => sum + line.direct_discount_amount, 0));
   if (!Number.isSafeInteger(toMinor(subtotal)) || subtotal >= 10 ** 13) fail('ORDER_TOTAL_TOO_LARGE', 400);
-  const [promotions] = await db.execute(
+  const [promotions] = userId === null ? [[]] : await db.execute(
     `SELECT p.*, (p.start_at <= UTC_TIMESTAMP() AND p.end_at > UTC_TIMESTAMP()) AS is_current,
             (p.start_at <= UTC_TIMESTAMP()) AS has_started
      FROM promotions p WHERE p.kind = 'order'${lock ? ' FOR UPDATE' : ''}`,

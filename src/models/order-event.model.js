@@ -14,7 +14,7 @@ export async function recordOrderEvent(db, order, { type, from=null, to=null, ac
   'INSERT INTO order_events(order_id,event_type,from_status,to_status,actor_user_id,source,detail,event_key) VALUES(?,?,?,?,?,?,?,?) ON DUPLICATE KEY UPDATE id=LAST_INSERT_ID(id)',
   [order.id,type,from,to,actorId,source,detail,key],
  );
- if (notify && event.insertId) {
+ if (notify && order.user_id != null && event.insertId) {
   const title = titles[type] || 'Đơn hàng được cập nhật';
   const message = detail || (states[to] ? 'Trạng thái: '+states[to] : title);
   await db.execute('INSERT INTO notifications(user_id,order_id,event_id,title,message) VALUES(?,?,?,?,?) ON DUPLICATE KEY UPDATE id=id',

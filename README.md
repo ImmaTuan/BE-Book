@@ -2,6 +2,12 @@
 
 Node.js 20+, MySQL 8.0.16+, Express, JWT, bcrypt. Chỉ quản lý sách, thêm xác thực/phân quyền; không có CRUD tài khoản, đơn hàng hay thanh toán. Đây là backend API, chưa có trang HTML/React. Khi làm frontend, gọi /api/auth/me để quyết định hiển thị/điều hướng; backend vẫn tự kiểm tra quyền mọi request.
 
+## Đặt sách giấy không cần tài khoản
+
+Sau khi đã tạo bảng `orders` và cập nhật các migration đơn hàng, chạy `npm run migrate:guest-orders` trong BE-Book. Có thể chạy lại lệnh này. Đơn khách vãng lai lưu `user_id = NULL`, số điện thoại chuẩn hóa trong `recipient_phone`, email tùy chọn trong `guest_email` và mã băm của khóa trình duyệt trong `guest_key_hash`.
+
+Các API POST dưới `/api/guest-orders` gồm `/quote` để báo giá, `/` để tạo đơn, `/count` để đếm đơn của số điện thoại trên trình duyệt đó, `/:id/status` và `/:id/payments/vnpay` để kiểm tra hoặc thử lại thanh toán. Không ghi khóa trình duyệt vào URL hoặc log. Chỉ tính đơn COD chưa hủy và đơn VNPAY đã thanh toán, chưa hủy. Giảm giá trực tiếp vẫn áp dụng. Mã ưu đãi tài khoản, Ebook và Combo yêu cầu đăng nhập.
+
 ## Cài đặt thay bản CRUD cũ
 
 Dừng server cũ (Ctrl+C), thay thư mục backend bằng project này. Giữ nguyên database và ghi lại thông tin kết nối từ .env cũ. Không cần import lại schema FINAL 11 bảng.

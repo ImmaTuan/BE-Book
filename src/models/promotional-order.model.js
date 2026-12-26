@@ -115,6 +115,10 @@ export async function createOrder(userId, input) {
       ],
     );
 
+    if (userId === null) {
+      await connection.execute('UPDATE orders SET guest_email=?, guest_key_hash=? WHERE id=?',
+        [input.guest_email, input.guest_key_hash, created.insertId]);
+    }
     if (paymentMethod === 'vnpay') {
       await connection.execute("UPDATE orders SET payment_expires_at=DATE_ADD(NOW(),INTERVAL 17 MINUTE) WHERE id=?", [created.insertId]);
     }

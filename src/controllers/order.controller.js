@@ -35,7 +35,7 @@ const orderFields = [
   'payment_method',
 ];
 
-function validateCreateOrder(body, requireGhnAddress, user) {
+export function validateCreateOrder(body, requireGhnAddress, user) {
   if (!body || typeof body !== 'object' || Array.isArray(body)) fail('Body phải là JSON object');
   if (Object.keys(body).some((key) => !orderFields.includes(key))) {
     fail('Đơn hàng chỉ nhận thông tin người nhận, địa chỉ giao hàng, items, order_promotion_code và payment_method');
@@ -103,7 +103,7 @@ function validateOrderItems(items) {
   });
 }
 
-function validateQuoteBody(body) {
+export function validateQuoteBody(body) {
   if (!body || typeof body !== 'object' || Array.isArray(body)
     || Object.keys(body).some((key) => !['items', 'order_promotion_code'].includes(key))) {
     fail('Quote body only accepts items and order_promotion_code');
@@ -121,21 +121,28 @@ function validateStatus(status) {
 }
 
 export async function createOwnOrder(req, res) {
+  const input = validateCreateOrder(req.body, ghn.isGhnConfigured(), req.user);
+  return placeOrder(req, res, input, req.user.id, req.user.email);
+}
+
+export async function placeOrder(req, res, input, userId, email) {
   const ghnEnabled = ghn.isGhnConfigured();
-  const input = validateCreateOrder(req.body, ghnEnabled, req.user);
+  const receipt = order => userId === null
+    ? { id: order.id, order_code: order.order_code, payment_status: order.payment_status }
+    : order;
   if (input.payment_method === 'vnpay') {
     getVnpayConfig();
     if (needsShipping(input.items) && !ghnEnabled) fail('Cần cấu hình GHN để xác định phí giao hàng trước khi thanh toán VNPAY', 503);
   }
-  let order = await orders.createOrder(req.user.id, input);
+  let order = await orders.createOrder(userId, input);
   if (input.payment_method === 'vnpay') {
     let payment = null;
     let paymentError = null;
-    try { payment = await prepareVnpayPayment(order, req.user.id, paymentIp(req)); }
+    try { payment = await prepareVnpayPayment(order, userId, paymentIp(req)); }
     catch (error) { paymentError = error.expose || error.status < 500 ? error.message : 'Chưa tạo được liên kết thanh toán. Vui lòng thử lại từ đơn hàng.'; }
     order = await orders.findOrder(order.id);
-    const emailSent = await sendOrderEmail(order, req.user.email);
-    return res.status(201).json({ message: 'Đã tạo đơn chờ thanh toán VNPAY', data: order, payment, email_sent: emailSent, ...(paymentError ? { payment_error: paymentError } : {}) });
+    const emailSent = await sendOrderEmail(order, email);
+    return res.status(201).json({ message: 'Đã tạo đơn chờ thanh toán VNPAY', data: receipt(order), payment, email_sent: emailSent, ...(paymentError ? { payment_error: paymentError } : {}) });
   }
   if (ghnEnabled) {
     try {
@@ -151,8 +158,8 @@ export async function createOwnOrder(req, res) {
     await orders.updateGhnStatus(order.id, 'not_configured');
     order = await orders.findOrder(order.id);
   }
-  const emailSent = await sendOrderEmail(order, req.user.email);
-  res.status(201).json({ message: 'Đặt hàng thành công', data: order, email_sent: emailSent });
+  const emailSent = await sendOrderEmail(order, email);
+  res.status(201).json({ message: 'Đặt hàng thành công', data: receipt(order), email_sent: emailSent });
 }
 
 export async function quoteOwnOrder(req, res) {
