@@ -22,7 +22,7 @@ async function inTransaction(run) {
   }
 }
 
-const editionQuery = `SELECT e.*, b.title, b.price, b.is_active,
+const editionQuery = `SELECT e.*, b.title, b.cover_url, b.price, b.is_active,
   (SELECT COUNT(*) FROM ebook_pages p WHERE p.book_id = e.book_id) AS page_count
   FROM ebooks e JOIN books b ON b.id = e.book_id WHERE e.book_id = ?`;
 
@@ -37,6 +37,27 @@ function isForSale(edition) {
   return ebookOnSale(edition, edition);
 }
 
+export function previewPages(count) {
+  if (count < 2) return 0;
+  return Math.min(count - 1, 20, Math.max(2, Math.ceil(count / 10)));
+}
+
+export async function previewPage(bookId, page) {
+  return inTransaction(async db => {
+    const [[edition]] = await db.execute(editionQuery, [bookId]);
+    if (!edition || !(isForSale(edition) || comboOnSale(edition, edition)))
+      fail('Không có bản đọc thử.', 404);
+    const limit = previewPages(edition.page_count);
+    if (page > limit) fail('Trang này nằm ngoài phần đọc thử.', 403);
+    const [[row]] = await db.execute(
+      'SELECT page_number, content FROM ebook_pages WHERE book_id = ? AND page_number = ?',
+      [bookId, page],
+    );
+    if (!row) fail('Không có bản đọc thử.', 404);
+    return row;
+  });
+}
+
 export async function getEdition(bookId, userId = null) {
   const [[edition]] = await pool.execute(editionQuery, [bookId]);
   if (!edition) return null;
@@ -46,7 +67,7 @@ export async function getEdition(bookId, userId = null) {
     if (!available && !comboAvailable) return null;
     const { book_id, title, page_count } = edition;
     return { book_id, title, full_price: ebookPrice(edition.price, edition), page_count,
-      is_demo: Boolean(edition.is_demo), ebook_available: available,
+      preview_pages: previewPages(page_count), is_demo: Boolean(edition.is_demo), ebook_available: available,
       combo_price: comboAvailable ? comboPrice(edition.price, edition) : null };
   }
   const [access] = await pool.execute(paidAccess, [userId, bookId, userId, bookId]);
@@ -64,14 +85,22 @@ export async function getEdition(bookId, userId = null) {
 
 export async function listLibrary(userId) {
   const [rows] = await pool.execute(
-    `SELECT b.id AS book_id, b.title, b.cover_url, p.page_number AS last_read, p.updated_at
-     FROM books b
+    `SELECT b.id AS book_id, b.title, b.cover_url, p.page_number AS last_read, p.updated_at,
+       library.can_read,
+       (SELECT COUNT(*) FROM ebook_pages ep WHERE ep.book_id = b.id) AS page_count,
+       (SELECT GROUP_CONCAT(a.name ORDER BY a.name SEPARATOR ', ')
+        FROM book_authors ba JOIN authors a ON a.id = ba.author_id WHERE ba.book_id = b.id) AS authors
+     FROM (
+       SELECT book_id, MAX(paid) AS can_read FROM (
+         SELECT book_id, status = 'paid' AS paid FROM ebook_purchases
+         WHERE user_id = ? AND status IN ('paid', 'pending', 'review')
+         UNION ALL
+         SELECT i.book_id, 1 FROM orders o JOIN order_items i ON i.order_id = o.id
+         WHERE o.user_id = ? AND i.book_format IN ('ebook','combo')
+           AND o.payment_status = 'paid' AND o.status <> 'cancelled'
+       ) purchases GROUP BY book_id
+     ) library JOIN books b ON b.id = library.book_id
      LEFT JOIN ebook_progress p ON p.book_id = b.id AND p.user_id = ?
-     WHERE EXISTS (SELECT 1 FROM ebook_purchases a WHERE a.user_id = ? AND a.book_id = b.id
-       AND a.status IN ('paid', 'pending', 'review'))
-       OR EXISTS (SELECT 1 FROM orders o JOIN order_items i ON i.order_id = o.id
-         WHERE o.user_id = ? AND i.book_id = b.id AND i.book_format IN ('ebook','combo')
-           AND o.payment_status = 'paid' AND o.status <> 'cancelled')
      ORDER BY p.updated_at DESC, b.title`, [userId, userId, userId],
   );
   return rows;

@@ -18,6 +18,12 @@ function pageNumber(value) {
   return page;
 }
 
+const previewLimit = rateLimit({ windowMs: 60_000, limit: 90, standardHeaders: 'draft-8', legacyHeaders: false });
+publicEbooks.get('/:id/preview/:page', previewLimit, async (req, res) => {
+  res.set('Cache-Control', 'private, no-store');
+  res.json({ data: await ebooks.previewPage(id(req.params.id), pageNumber(req.params.page)) });
+});
+
 publicEbooks.get('/:id', async (req, res) => {
   res.json({ data: await ebooks.getEdition(id(req.params.id)) });
 });
