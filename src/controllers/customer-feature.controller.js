@@ -25,5 +25,5 @@ export async function removeReview(req,res){emptyBody(req);await features.remove
 export async function history(req,res){
  const order=await orders.findOrder(id(req.params.id));
  if(!order||(req.user.role!=='admin'&&order.user_id!==req.user.id))fail('Không tìm thấy đơn hàng',404);
- res.json({data:await listOrderEvents(order.id)});
+ res.json({data:await listOrderEvents(order.id, req.user.role === 'admin')});
 }

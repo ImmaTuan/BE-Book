@@ -16,12 +16,12 @@ export async function recordOrderEvent(db, order, { type, from=null, to=null, ac
  );
  if (notify && order.user_id != null && event.insertId) {
   const title = titles[type] || 'Đơn hàng được cập nhật';
-  const message = detail || (states[to] ? 'Trạng thái: '+states[to] : title);
+  const message = (type !== 'order_status' && detail) || (states[to] ? 'Trạng thái: '+states[to] : title);
   await db.execute('INSERT INTO notifications(user_id,order_id,event_id,title,message) VALUES(?,?,?,?,?) ON DUPLICATE KEY UPDATE id=id',
    [order.user_id,order.id,event.insertId,title,order.order_code+' · '+message]);
  }
 }
-export async function listOrderEvents(orderId) {
+export async function listOrderEvents(orderId, admin = false) {
  const [rows]=await pool.execute('SELECT id,event_type,from_status,to_status,source,detail,created_at FROM order_events WHERE order_id=? ORDER BY id', [orderId]);
- return rows.map(row=>({...row,created_at:normalizeDeliveryDate(row.created_at)}));
+ return rows.map(row=>({...row,detail:!admin && row.event_type==='order_status' ? null : row.detail,created_at:normalizeDeliveryDate(row.created_at)}));
 }

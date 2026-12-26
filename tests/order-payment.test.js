@@ -28,7 +28,7 @@ test('HTTP COD checkout, VNPAY rejection, authorization and payment lifecycle', 
   const oldEnv = { ...process.env };
   const oldExecute = pool.execute;
   const oldGetConnection = pool.getConnection;
-  Object.assign(process.env, { JWT_SECRET: 'cod-tests-secret-at-least-32-characters', GHN_TOKEN: '', GHN_SHOP_ID: '', GHN_WEBHOOK_SECRET: 'cod-webhook-secret' });
+  Object.assign(process.env, { GHN_API_URL: 'https://online-gateway.ghn.vn', JWT_SECRET: 'cod-tests-secret-at-least-32-characters', GHN_TOKEN: '', GHN_SHOP_ID: '', GHN_WEBHOOK_SECRET: 'cod-webhook-secret' });
   let nextId = 100;
   let stock = 20;
   const records = new Map();
@@ -39,7 +39,7 @@ test('HTTP COD checkout, VNPAY rejection, authorization and payment lifecycle', 
     if(sql.startsWith('INSERT INTO notifications'))return [{insertId:1}];
     if(sql.includes('FROM orders WHERE id=?')) { const row=records.get(args[0]);return [row?[{...row}]:[]]; }
     if(sql.includes('FROM orders WHERE ghn_order_code=?')) { const row=[...records.values()].find(x=>x.ghn_order_code===args[0]);return [row?[{...row}]:[]]; }
-    if(sql.startsWith('UPDATE orders SET ghn_status=?')){records.get(args[1]).ghn_status=args[0];return [{affectedRows:1}];}
+    if(sql.startsWith('UPDATE orders SET ghn_status=?')){records.get(args.at(-1)).ghn_status=args[0];return [{affectedRows:1}];}
     if (sql.includes('FROM users WHERE id = ?')) return [[{ id: args[0], role: args[0] === 1 ? 'admin' : 'customer', is_active: 1 }]];
     if (sql.includes('FROM books WHERE id IN')) return [[{ id: 1, title: 'Book', category_id: 1, price: 113000, stock_quantity: stock, is_active: 1, weight_grams: 300 }]];
     if (sql.includes('FROM product_promotion_books ppb') || sql.includes('SELECT p.*')) return [[]];
@@ -126,6 +126,22 @@ test('HTTP COD checkout, VNPAY rejection, authorization and payment lifecycle', 
     assert.equal((await call('PATCH', '/admin/orders/101/status', { status: 'delivered' })).status, 403);
   });
 
+  await t.test('only admin can correct the current step with a reason, without changing stock or payment', async () => {
+    const patch = (data, user = 1) => call('PATCH', '/admin/orders/101/status', data, user);
+    assert.equal((await patch({ status: 'confirmed', expected_status: 'pending' })).status, 200);
+    const correction = { expected_status: 'confirmed', status: 'pending', reason: 'Chọn nhầm đơn hàng' };
+    assert.equal((await patch(correction, 8)).status, 403);
+    assert.equal((await patch({ ...correction, reason: '  ' })).status, 400);
+    assert.equal((await patch({ status: 'cancelled', expected_status: 'pending' })).status, 409);
+    assert.equal((await patch({ status: 'pending' })).status, 409);
+    const result = await patch(correction);
+    assert.equal(result.status, 200);
+    assert.equal(result.body.data.status, 'pending');
+    assert.equal(result.body.data.payment_status, 'unpaid');
+    assert.equal((await patch(correction)).status, 409);
+    assert.equal(stock, 18);
+  });
+
   await t.test('admin delivery records payment; cancellation releases unpaid COD and restores stock', async () => {
     for (const status of ['confirmed', 'processing', 'shipped', 'delivered']) {
       const result = await call('PATCH', '/admin/orders/101/status', { status }, 1);
@@ -138,6 +154,73 @@ test('HTTP COD checkout, VNPAY rejection, authorization and payment lifecycle', 
     assert.equal(cancelled.body.data.payment_status, 'cancelled');
     assert.equal(cancelled.body.data.paid_at, null);
     assert.equal(stock, 19);
+  });
+
+  await t.test('status PATCH verifies live GHN before shipping, collecting COD, or cancelling', async t => {
+    const { body } = await call('POST', '/orders', input);
+    const row = records.get(body.data.id);
+    Object.assign(row, { status: 'processing', ghn_order_code: 'QA', ghn_status: 'picked' });
+    Object.assign(process.env, { GHN_TOKEN: 'test-token', GHN_SHOP_ID: '235503' });
+    t.after(() => { process.env.GHN_TOKEN = process.env.GHN_SHOP_ID = ''; });
+    let live = 'ready_to_pick';
+    const original = globalThis.fetch;
+    t.mock.method(globalThis, 'fetch', async (url, options) => {
+      if (url.startsWith(base)) return original(url, options);
+      assert.match(url, /shipping-order\/detail\?order_code=QA$/);
+      if (!live) throw Error('offline');
+      return Response.json({ code: 200, data: { status: live, order_code: 'QA' } });
+    });
+    const patch = status => call('PATCH', '/admin/orders/' + row.id + '/status', { status, expected_status: row.status }, 1);
+    assert.equal((await patch('shipped')).status, 409);
+    live = null;
+    assert.equal((await patch('shipped')).status, 502);
+    assert.equal(row.status, 'processing');
+    live = 'picked';
+    assert.equal((await patch('cancelled')).status, 409);
+    assert.equal((await patch('shipped')).status, 200);
+    assert.equal((await patch('delivered')).status, 409);
+    assert.equal(row.payment_status, 'unpaid');
+    live = 'delivered';
+    assert.equal((await patch('delivered')).status, 200);
+    assert.equal(row.payment_status, 'paid');
+    assert.equal(row.ghn_status, 'delivered');
+  });
+
+  await t.test('sandbox permits manual advancement and correction without changing GHN', async t => {
+    const { body } = await call('POST', '/orders', input);
+    const row = records.get(body.data.id);
+    Object.assign(row, { status: 'processing', ghn_order_code: 'QA', ghn_status: 'ready_to_pick' });
+    const env = { ...process.env };
+    t.after(() => {
+      for (const key of ['NODE_ENV', 'GHN_API_URL', 'GHN_TOKEN', 'GHN_SHOP_ID']) {
+        if (key in env) process.env[key] = env[key];
+        else delete process.env[key];
+      }
+    });
+    Object.assign(process.env, { NODE_ENV: 'production', GHN_API_URL: 'https://dev-online-gateway.ghn.vn', GHN_TOKEN: 'test-token', GHN_SHOP_ID: '235503' });
+    let live = 'ready_to_pick';
+    const original = globalThis.fetch;
+    t.mock.method(globalThis, 'fetch', async (url, options) => {
+      if (url.startsWith(base)) return original(url, options);
+      assert.match(url, /shipping-order\/detail\?order_code=QA$/);
+      return Response.json({ code: 200, data: { status: live, order_code: 'QA' } });
+    });
+    const patch = (status, reason) => call('PATCH', '/admin/orders/' + row.id + '/status', { status, expected_status: row.status, reason }, 1);
+    assert.equal((await patch('shipped')).status, 409);
+    process.env.NODE_ENV = 'test';
+    assert.equal((await patch('delivered')).status, 409);
+    assert.equal((await patch('shipped')).status, 200);
+    assert.equal((await patch('processing', 'Nhấn nhầm')).status, 200);
+    assert.equal((await patch('shipped')).status, 200);
+    assert.equal(row.payment_status, 'unpaid');
+    for (live of ['cancel', 'lost', 'returned', 'delivery_fail', 'unknown']) {
+      assert.equal((await patch('delivered')).status, 409);
+    }
+    live = 'ready_to_pick';
+    assert.equal((await patch('delivered')).status, 200);
+    assert.equal(row.ghn_status, 'ready_to_pick');
+    assert.equal(row.payment_status, 'paid');
+    assert.equal((await patch('shipped', 'Nhấn nhầm')).status, 409);
   });
 
   await t.test('authenticated GHN delivery marks COD paid, repeated events do not undo it', async () => {

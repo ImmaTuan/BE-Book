@@ -23,7 +23,7 @@ export async function refreshOrderDelivery(order, { force = false } = {}) {
         await orders.updateGhnStatus(order.id, shipment.status);
         const current = await orders.findOrder(order.id);
         paymentFields = {
-          ghn_status: shipment.status,
+          ghn_status: current.ghn_status,
           payment_method: current.payment_method,
           payment_status: current.payment_status,
           paid_at: current.paid_at,

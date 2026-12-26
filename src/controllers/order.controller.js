@@ -1,4 +1,5 @@
 import { parseOrderTimeFilter } from '../order-time-filter.js';
+import { validateCorrection, isGhnSandbox } from '../order-status-policy.js';
 import { getVnpayConfig } from '../config/vnpay.js';
 import { prepareVnpayPayment } from '../services/order-vnpay.service.js';
 import { paymentIp } from '../services/vnpay.service.js';
@@ -203,6 +204,7 @@ export async function listAllOrders(req, res) {
   const time = parseOrderTimeFilter(req.query);
   const result = await orders.listOrders({ ...page, ...validateListFilters(req.query), ...time.filters });
   result.meta.time_range = time.range;
+  result.meta.ghn_sandbox = isGhnSandbox();
   res.json(result);
 }
 
@@ -214,28 +216,29 @@ export async function getOrder(req, res) {
 
 export async function changeOrderStatus(req, res) {
   if (!req.body || typeof req.body !== 'object' || Array.isArray(req.body)
-    || Object.keys(req.body).some((key) => key !== 'status')) {
-    fail('Body chỉ nhận trường status');
+    || Object.keys(req.body).some(key => !['status','expected_status','reason'].includes(key))) {
+    fail('Thông tin chuyển trạng thái không hợp lệ.');
   }
   const orderId = id(req.params.id);
   const status = validateStatus(req.body.status);
   const current = await orders.findOrder(orderId);
   if (!current) fail('Không tìm thấy đơn hàng', 404);
-  if (!orders.canTransitionOrderStatus(current.status, status)) {
+  const correction = Object.hasOwn(req.body, 'reason');
+  if ((correction || req.body.expected_status !== undefined) && req.body.expected_status !== current.status)
+    fail('Đơn hàng đã thay đổi. Vui lòng làm mới và thử lại.', 409);
+  if (correction) validateCorrection(current, status, req.body.reason);
+  else if (!orders.canTransitionOrderStatus(current.status, status)) {
     fail(`Không thể chuyển đơn hàng từ ${current.status} sang ${status}`, 409);
   }
   if (current.payment_method === 'vnpay') {
     if (status === 'cancelled' && ['paid', 'refund_required', 'review_required'].includes(current.payment_status)) fail('Đơn VNPAY cần xử lý hoàn tiền hoặc đối soát trước khi hủy', 409);
     if (status !== 'cancelled' && current.payment_status !== 'paid') fail('Đơn VNPAY chưa thanh toán thành công', 409);
   }
-  if (status === 'cancelled' && current.ghn_order_code) {
-    await ghn.cancelGhnShipment(current.ghn_order_code);
-  }
-  let order = await orders.updateOrderStatus(orderId, status, {actorId:req.user.id,source:'admin'});
-  if (['processing', 'shipped'].includes(status)) order = await refreshOrderDelivery(order, { force: true });
-  if (status === 'cancelled' && current.ghn_order_code) {
-    await orders.updateGhnStatus(orderId, 'cancel');
-  }
+  const shipment = current.ghn_order_code ? await ghn.getGhnShipment(current.ghn_order_code) : null;
+  const order = await orders.updateOrderStatus(orderId, status, {
+    actorId: req.user.id, source: 'admin', expected: current, shipment,
+    reason: correction ? req.body.reason.trim() : null,
+  });
   res.json({ message: 'Đã cập nhật trạng thái đơn hàng', data: order });
 }
 

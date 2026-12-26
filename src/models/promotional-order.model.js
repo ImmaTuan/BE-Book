@@ -1,6 +1,8 @@
 import { recordOrderEvent } from './order-event.model.js';
+import { validateCorrection, verifyShipment } from '../order-status-policy.js';
+import { cancelGhnShipment, isGhnConfigured } from '../services/ghn.service.js';
 import { codPaymentOutcome, validatePaymentMethod } from '../order-payment.js';
-import { normalizeDeliveryDate, toDeliverySqlDate } from '../delivery-estimate.js';
+import { getGhnDeliveryDate, normalizeDeliveryDate, toDeliverySqlDate } from '../delivery-estimate.js';
 import { randomBytes } from 'node:crypto';
 import { pool } from '../config/db.js';
 import { fail } from '../validation.js';
@@ -272,7 +274,7 @@ async function updateShippingStatus(column,value,status) {
  try{
   await db.beginTransaction();
   const [[order]]=await db.execute('SELECT * FROM orders WHERE '+column+'=? FOR UPDATE',[value]);
-  if(!order){await db.commit();return;}
+  if(!order || order.ghn_status === 'sim_delivered' || String(status).startsWith('sim_')){await db.commit();return;}
   const next=String(status).slice(0,50);
   if(order.ghn_status!==next){
    await db.execute('UPDATE orders SET ghn_status=?,ghn_delivery_checked_at=NULL WHERE id=?',[next,order.id]);
@@ -291,7 +293,9 @@ export async function findCustomerOrder(orderId, userId) {
   return order;
 }
 
-export async function updateOrderStatus(orderId, nextStatus, { actorId=null, source='admin', expire=false }={}) {
+export async function updateOrderStatus(orderId, nextStatus, {
+  actorId=null, source='admin', expire=false, expected=null, shipment=null, reason=null,
+}={}) {
   if (!ORDER_STATUSES.includes(nextStatus)) fail('Trạng thái đơn hàng không hợp lệ');
   const connection = await pool.getConnection();
   try {
@@ -299,6 +303,8 @@ export async function updateOrderStatus(orderId, nextStatus, { actorId=null, sou
     const [rows] = await connection.execute('SELECT *, (payment_expires_at<=NOW()) AS payment_overdue FROM orders WHERE id = ? FOR UPDATE', [orderId]);
     const order = rows[0];
     if (!order) fail('Không tìm thấy đơn hàng', 404);
+    if (expected && ['status','payment_status','ghn_order_code','ghn_status'].some(key => order[key] !== expected[key]))
+      fail('Đơn hàng đã thay đổi. Vui lòng làm mới và thử lại.', 409);
     if(expire){
       if(order.payment_method!=='vnpay'||order.status!=='pending'||!['unpaid','failed'].includes(order.payment_status)||!order.payment_overdue||order.ghn_order_code)fail('Đơn không còn đủ điều kiện hết hạn',409);
       const [[active]]=await connection.execute("SELECT COUNT(*) AS count FROM vnpay_payments WHERE order_id=? AND status IN ('pending','review')",[orderId]);
@@ -310,7 +316,29 @@ export async function updateOrderStatus(orderId, nextStatus, { actorId=null, sou
       }
       if (nextStatus !== 'cancelled' && order.payment_status !== 'paid') fail('Đơn VNPAY chưa thanh toán thành công', 409);
     }
-    if (!canTransitionOrderStatus(order.status, nextStatus)) fail(`Không thể chuyển đơn hàng từ ${order.status} sang ${nextStatus}`, 409);
+    if (reason !== null) {
+      if (!actorId || source !== 'admin' || !expected || expire) fail('Không thể điều chỉnh đơn hàng này.', 409);
+      validateCorrection(order, nextStatus, reason);
+    } else if (!canTransitionOrderStatus(order.status, nextStatus)) fail(`Không thể chuyển đơn hàng từ ${order.status} sang ${nextStatus}`, 409);
+    if (!expire) verifyShipment(order, nextStatus, shipment, reason !== null, isGhnConfigured());
+    if (shipment) {
+      let status = shipment.status;
+      if (nextStatus === 'cancelled' && !['cancel','returned'].includes(status)) {
+        // Only cancel after locking and rechecking the order, never on a stale click.
+        await cancelGhnShipment(order.ghn_order_code);
+        status = 'cancel';
+      }
+      await connection.execute(
+        'UPDATE orders SET ghn_status=?, ghn_expected_delivery_at=COALESCE(?,ghn_expected_delivery_at), ghn_delivery_checked_at=NOW() WHERE id=?',
+        [status, toDeliverySqlDate(getGhnDeliveryDate(shipment)), orderId],
+      );
+      if (order.ghn_status !== status) await recordOrderEvent(connection,order,{
+        type:'shipping_status',source:'ghn',actorId,from:order.ghn_status,to:status,
+      });
+      await updateCodPayment(connection,'id',orderId,status,order);
+    }
+    if (reason && nextStatus === 'confirmed')
+      await connection.execute('UPDATE orders SET processing_started_at=NULL WHERE id=?', [orderId]);
     await connection.execute(
       "UPDATE orders SET status = ?, processing_started_at = IF(? = 'processing', COALESCE(processing_started_at, NOW()), processing_started_at) WHERE id = ?",
       [nextStatus, nextStatus, orderId],
@@ -347,7 +375,7 @@ export async function updateOrderStatus(orderId, nextStatus, { actorId=null, sou
       await connection.execute("UPDATE promotion_usages SET status = 'used' WHERE order_id = ? AND status = 'reserved'", [orderId]);
     }
     if(expire)await connection.execute("UPDATE orders SET payment_status='expired',expired_at=NOW() WHERE id=?",[orderId]);
-    await recordOrderEvent(connection,order,{type:expire?'payment_expired':'order_status',source,actorId,from:order.status,to:nextStatus,detail:expire?'Đơn hết hạn thanh toán; đã hoàn tồn kho và lượt dùng ưu đãi':null,key:expire?'payment_expired':null});
+    await recordOrderEvent(connection,order,{type:expire?'payment_expired':'order_status',source,actorId,from:order.status,to:nextStatus,detail:expire?'Đơn hết hạn thanh toán; đã hoàn tồn kho và lượt dùng ưu đãi':reason,key:expire?'payment_expired':null});
     const updated = await findOrder(orderId, connection);
     await connection.commit();
     return updated;
